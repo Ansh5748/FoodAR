@@ -1,7 +1,3 @@
-import os
-# Set passlib backend before it's imported by other modules
-os.environ.setdefault("PASSLIB_BUILTIN_BCRYPT_BACKEND", "bcrypt")
-
 from fastapi import FastAPI, APIRouter, HTTPException, Depends, UploadFile, File, Form
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.staticfiles import StaticFiles
@@ -228,11 +224,11 @@ def verify_password(plain_password, hashed_password):
     return pwd_context.verify(plain_password, hashed_password)
 
 def get_password_hash(password):
-    """Hashes a password, truncating it to 72 bytes to comply with bcrypt limit."""
-    password_bytes = password.encode('utf-8')
-    if len(password_bytes) > 72:
-        password_bytes = password_bytes[:72]
-    return pwd_context.hash(password_bytes)
+    # """Hashes a password, truncating it to 72 bytes to comply with bcrypt limit."""
+    # password_bytes = password.encode('utf-8')
+    # if len(password_bytes) > 72:
+    #     password_bytes = password_bytes[:72]
+    return pwd_context.hash(password)
 
 async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)):
     try:
