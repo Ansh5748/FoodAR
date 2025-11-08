@@ -1,3 +1,7 @@
+import os
+# Set passlib backend before it's imported by other modules
+os.environ.setdefault("PASSLIB_BUILTIN_BCRYPT_BACKEND", "bcrypt")
+
 from fastapi import FastAPI, APIRouter, HTTPException, Depends, UploadFile, File, Form
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.staticfiles import StaticFiles
