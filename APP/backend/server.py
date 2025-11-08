@@ -224,13 +224,11 @@ def verify_password(plain_password, hashed_password):
     return pwd_context.verify(plain_password, hashed_password)
 
 def get_password_hash(password):
-    # print(f"Hashing password: {password}")
-    # print(f"Password byte length: {len(password.encode('utf-8'))}")
-    truncated_password = password[:72]
-    print(f"Hashing password: {truncated_password}")
-    print(f"Password byte length: {len(truncated_password.encode('utf-8'))}")
-    return pwd_context.hash(truncated_password)
-    # return pwd_context.hash(password)
+    """Hashes a password, truncating it to 72 bytes to comply with bcrypt limit."""
+    password_bytes = password.encode('utf-8')
+    if len(password_bytes) > 72:
+        password_bytes = password_bytes[:72]
+    return pwd_context.hash(password_bytes)
 
 async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)):
     try:
