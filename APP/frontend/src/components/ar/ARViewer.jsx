@@ -42,6 +42,75 @@ export default function ARViewer() {
     loadARScript();
   }, [foodItemId]);
 
+  useEffect(() => {
+  if (!arLoaded || !window.AFRAME) return;
+
+  // Avoid double registration
+  if (window.AFRAME.components['interactive-rotation']) return;
+
+  window.AFRAME.registerComponent('interactive-rotation', {
+    init: function () {
+      const el = this.el;
+      const obj = el.object3D;
+      this.dragging = false;
+      this.startX = 0;
+      this.startY = 0;
+
+      const stopAutoRotation = () => {
+        if (el.hasAttribute('animation__spin')) el.removeAttribute('animation__spin');
+      };
+
+      const onDown = (x, y) => {
+        this.dragging = true;
+        this.startX = x;
+        this.startY = y;
+        stopAutoRotation();
+      };
+
+      const onMove = (x, y) => {
+        if (!this.dragging) return;
+        const deltaX = x - this.startX;
+        const deltaY = y - this.startY;
+        this.startX = x;
+        this.startY = y;
+
+        // Smooth rotation with limits
+        obj.rotation.y += deltaX * 0.01; // horizontal
+        obj.rotation.x = Math.max(
+          Math.min(obj.rotation.x + deltaY * 0.01, Math.PI / 4),
+          -Math.PI / 4
+        ); // limit vertical tilt
+      };
+
+      const onUp = () => (this.dragging = false);
+
+      const attachListeners = (canvas) => {
+  // Mouse
+  canvas.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); onDown(e.clientX, e.clientY); }, { passive: false });
+  canvas.addEventListener('mousemove', (e) => { e.preventDefault(); e.stopPropagation(); onMove(e.clientX, e.clientY); }, { passive: false });
+  canvas.addEventListener('mouseup', (e) => { e.preventDefault(); e.stopPropagation(); onUp(); }, { passive: false });
+  canvas.addEventListener('mouseleave', (e) => { e.preventDefault(); e.stopPropagation(); onUp(); }, { passive: false });
+
+  // Touch
+  canvas.addEventListener('touchstart', (e) => { e.preventDefault(); e.stopPropagation(); onDown(e.touches[0].clientX, e.touches[0].clientY); }, { passive: false });
+  canvas.addEventListener('touchmove', (e) => { e.preventDefault(); e.stopPropagation(); onMove(e.touches[0].clientX, e.touches[0].clientY); }, { passive: false });
+  canvas.addEventListener('touchend', (e) => { e.preventDefault(); e.stopPropagation(); onUp(); }, { passive: false });
+};
+
+
+      // Ensure the A-Frame canvas exists before attaching
+      if (el.sceneEl.canvas) {
+        attachListeners(el.sceneEl.canvas);
+      } else {
+        el.sceneEl.addEventListener('renderstart', () => {
+          attachListeners(el.sceneEl.canvas);
+        });
+      }
+    },
+  });
+}, [arLoaded]);
+
+
   const fetchFoodItem = async () => {
     try {
       const response = await axios.get(`${API}/food-items/${foodItemId}`, { headers: { Authorization: null } });
@@ -173,10 +242,12 @@ export default function ARViewer() {
       case '3d_model':
         return (
           <a-entity
+            id="interactive-model"
             gltf-model={previewUrl || 'https://cdn.aframe.io/examples/ar/models/shiba/scene.gltf'}
             position="0 0 -2"
-            scale="0.5 0.5 0.5"
-            animation="property: rotation; to: 0 360 0; loop: true; dur: 10000"
+            scale="0.65 0.65 0.65"
+            animation__spin="property: rotation; to: 0 360 0; loop: true; dur: 5000"
+            interactive-rotation
           />
         );
       case '360_video':
@@ -191,8 +262,8 @@ export default function ARViewer() {
           <a-image
             src={previewUrl || food_item.image_url}
             position="0 0 -2"
-            width="2"
-            height="1.5"
+            width="2.5"
+            height="2.5"
             scale="1 1 1"
           />
         );
@@ -213,7 +284,7 @@ export default function ARViewer() {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-black flex items-center justify-center">
+      <div className="min-h-screen bg-transparent flex items-center justify-center">
         <div className="text-center text-white">
           <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-orange-500 mx-auto mb-4"></div>
           <p>Loading AR experience...</p>
@@ -224,7 +295,7 @@ export default function ARViewer() {
 
   if (!foodData) {
     return (
-      <div className="min-h-screen bg-black flex items-center justify-center">
+      <div className="min-h-screen bg-black/80 flex items-center justify-center">
         <div className="text-center text-white">
           <h2 className="text-2xl font-bold mb-4">Food Item Not Found</h2>
           <p className="mb-4">The requested food item could not be loaded.</p>
@@ -237,17 +308,27 @@ export default function ARViewer() {
   }
 
   const { food_item, restaurant } = foodData;
-
   return (
-    <div className="fixed inset-0 bg-black w-full h-full overflow-hidden">
+    <>
+    <style>
+      {`
+        .App {
+          background: transparent !important;
+          }
+      `}
+    </style>
+    <div className="fixed inset-0 w-full h-full overflow-hidden bg-transparent"
+      style={{ background: 'transparent' }}
+      >
       {/* AR Scene */}
       {arLoaded && (
         <a-scene
           ref={sceneRef}
           embedded
           vr-mode-ui="enabled: false"
-          renderer="logarithmicDepthBuffer: true; antialias: true;"
-          style={{ position: 'absolute', top: 0, left: 0, width: '100vw', height: '100dvh', zIndex: 10 }}
+          renderer="logarithmicDepthBuffer: true; antialias: true; alpha: true; colorManagement: true;  physicallyCorrectLights: true;"
+          arjs="sourceType: webcam; trackingMethod: best; debugUIEnabled: false;"
+          style={{ position: 'absolute', top: '10%', left: '10%', width: '80%', height: '80%', zIndex: 10, background: 'transparent', pointerEvents: 'auto',touchAction: 'none',userSelect: 'none', }}
         >
           <a-assets>
             <video
@@ -266,15 +347,20 @@ export default function ARViewer() {
               {getPreviewContent()}
               
               {/* Floating text */}
-              <a-text
-                value={food_item.name}
-                position="0 1 0"
-                align="center"
-                color="white"
-                scale="1 1 1"
-                geometry="primitive: plane; width: auto; height: auto"
-                material="color: rgba(0,0,0,0.7)"
-              />
+              {foodData.food_item.name && (
+              <a-entity
+              position="0 1 0"
+              text={`
+              value: ${foodData.food_item.name.toUpperCase()};
+              align: center;
+              color: #000;
+              side: double;
+              width: 3.5;
+              background: transparent;
+              `}
+              ></a-entity>
+            )}
+
             </a-entity>
           </a-entity>
         </a-scene>
@@ -282,7 +368,7 @@ export default function ARViewer() {
 
       {/* Loading overlay */}
       {!arLoaded && (
-        <div className="absolute inset-0 flex items-center justify-center bg-black bg-opacity-75 z-50">
+        <div className="absolute inset-0 flex items-center justify-center bg-transparent bg-opacity-75 z-50">
           <div className="text-center text-white">
             <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-orange-500 mx-auto mb-4"></div>
             <p className="text-lg">Loading AR components...</p>
@@ -297,7 +383,7 @@ export default function ARViewer() {
           size="sm"
           variant="secondary"
           onClick={() => window.history.back()}
-          className="bg-white/20 backdrop-blur-md text-white border-white/30 hover:bg-white/30"
+          className="bg-white/20 backdrop-blur-md text-white border-white/30 hover:bg-white/60 hover:text-black/60"
           aria-label="Go back to previous page"
         >
           <ArrowLeft className="w-4 h-4 mr-2" />
@@ -309,7 +395,7 @@ export default function ARViewer() {
             size="sm"
             variant="secondary"
             onClick={() => setShowInfo(!showInfo)}
-            className="bg-white/20 backdrop-blur-md text-white border-white/30 hover:bg-white/30"
+            className="bg-white/20 backdrop-blur-md text-white border-white/30 hover:bg-white/60 hover:text-black/60"
           >
             <Info className="w-4 h-4" />
           </Button>
@@ -317,7 +403,7 @@ export default function ARViewer() {
             size="sm"
             variant="secondary"
             onClick={handleShare}
-            className="bg-white/20 backdrop-blur-md text-white border-white/30 hover:bg-white/30"
+            className="bg-white/20 backdrop-blur-md text-white border-white/30 hover:bg-white/60 hover:text-black/60"
           >
             <Share2 className="w-4 h-4" />
           </Button>
@@ -397,7 +483,7 @@ export default function ARViewer() {
           <Button
             size="icon"
             variant="secondary"
-            className="bg-white/20 backdrop-blur-md text-white border-white/30 hover:bg-white/30 w-12 h-12 rounded-full"
+            className="bg-white/20 backdrop-blur-md text-white border-white/30 hover:bg-white/60 hover:text-black/80 w-12 h-12 rounded-full"
             onClick={() => {
               // Reset AR scene
               if (sceneRef.current) {
@@ -418,7 +504,7 @@ export default function ARViewer() {
           <Button
             size="icon"
             variant="secondary"
-            className="bg-white/20 backdrop-blur-md text-white border-white/30 hover:bg-white/30 w-12 h-12 rounded-full"
+            className="bg-white/20 backdrop-blur-md text-white border-white/30 hover:bg-white/60 hover:text-black/80 w-12 h-12 rounded-full"
             onClick={() => {
               // Take screenshot
               const scene = sceneRef.current;
@@ -438,7 +524,7 @@ export default function ARViewer() {
           <Button
             size="icon"
             variant="secondary"
-            className="bg-white/20 backdrop-blur-md text-white border-white/30 hover:bg-white/30 w-12 h-12 rounded-full"
+            className="bg-white/20 backdrop-blur-md text-white border-white/30 hover:bg-white/60 hover:text-black/80 w-12 h-12 rounded-full"
             onClick={() => {
               // Zoom in
               const contentContainer = sceneRef.current?.querySelector('#content-container');
@@ -458,7 +544,7 @@ export default function ARViewer() {
           <Button
             size="icon"
             variant="secondary"
-            className="bg-white/20 backdrop-blur-md text-white border-white/30 hover:bg-white/30 w-12 h-12 rounded-full"
+            className="bg-white/20 backdrop-blur-md text-white border-white/30 hover:bg-white/60 hover:text-black/80 w-12 h-12 rounded-full"
             onClick={() => {
               // Zoom out
               const contentContainer = sceneRef.current?.querySelector('#content-container');
@@ -565,5 +651,6 @@ export default function ARViewer() {
         </div>
       )}
     </div>
+    </>
   );
 }
