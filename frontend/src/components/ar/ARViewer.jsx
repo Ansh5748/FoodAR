@@ -32,6 +32,14 @@ import { cn } from '../../lib/utils';
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 const API = `${BACKEND_URL}/api`;
 
+const resolveMediaUrl = (url) => {
+  if (!url || typeof url !== 'string') return url;
+  if (url.startsWith('/uploads/')) {
+    return `${BACKEND_URL}${url}`;
+  }
+  return url;
+};
+
 export default function ARViewer() {
   const { foodItemId } = useParams();
   const navigate = useNavigate();
@@ -309,10 +317,10 @@ export default function ARViewer() {
         const fi = fetchedFoodData.food_item;
 
         const glbUrl = fi?.preview_url || mapping?.model_glb_url || fi?.model_glb_url || lib?.model_glb_url || null;
-        setPreviewUrl(glbUrl);
+        setPreviewUrl(resolveMediaUrl(glbUrl));
       } else {
-        const file = fetchedFoodData.food_item.preview_url || fetchedFoodData.library_item;
-        setPreviewUrl(file);
+        const file = fetchedFoodData.food_item.preview_url || fetchedFoodData.library_item?.file_url || fetchedFoodData.library_item;
+        setPreviewUrl(resolveMediaUrl(file));
       }
 
       if (fetchedFoodData && fetchedFoodData.restaurant) {
@@ -540,7 +548,7 @@ export default function ARViewer() {
                 id="interactive-model"
                 gltf-model={pv}
                 auto-scale="target: 2.5; boost: 1"
-                animation__spin="property: rotation; to: 0 360 0; loop: true; dur: 5000"
+                animation__spin="property: rotation; to: 0 360 0; loop: true; dur: 16000"
                 interactive-rotation="enabled: true"
                 content-loader
               />

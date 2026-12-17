@@ -13,6 +13,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, Dialog
 import { toast } from 'sonner';
 import { useConfirm } from '../ui/ConfirmDialog';
 import { cn } from '../../lib/utils';
+import CustomAssetBuilder from './CustomAssetBuilder';
 import { 
   Plus, 
   ArrowLeft, 
@@ -227,11 +228,11 @@ export default function FoodItemManager() {
     let detectedType = formData.preview_type;
 
     if (formData.preview_type === "custom" && formData.preview_url) {
-      const url = formData.preview_url.toLowerCase();
+      const cleanUrl = formData.preview_url.split('?')[0].toLowerCase();
 
-      if (url.endsWith(".glb")) {
+      if (cleanUrl.endsWith(".glb") || cleanUrl.endsWith(".gltf")) {
         detectedType = "3d_model";
-      } else if (url.endsWith(".mp4")) {
+      } else if (cleanUrl.endsWith(".mp4") || cleanUrl.endsWith(".webm") || cleanUrl.endsWith(".mov")) {
         detectedType = "360_video";
       } else {
         detectedType = "2d_image";
@@ -702,17 +703,11 @@ export default function FoodItemManager() {
                 </div>
 
                 {formData.preview_type === 'custom' && (
-                  <div className="space-y-2">
-                    <Label htmlFor="preview_url" className="dark:text-foreground">Custom Preview URL</Label>
-                    <Input
-                      id="preview_url"
-                      name="preview_url"
-                      value={formData.preview_url}
-                      onChange={handleInputChange}
-                      placeholder="Use .glb for 3D, .mp4 for video, and any format for images"
-                      className="dark:bg-muted dark:border-border dark:text-foreground"
-                    />
-                  </div>
+                  <CustomAssetBuilder
+                    previewUrl={formData.preview_url}
+                    onUrlChange={(url) => setFormData(prev => ({ ...prev, preview_url: url }))}
+                    foodName={formData.name}
+                  />
                 )}
 
                 <div className="flex justify-end space-x-3 pt-4">

@@ -1,4 +1,4 @@
-from fastapi import FastAPI, APIRouter, HTTPException, Depends, UploadFile, File, Form
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, UploadFile, File, Form, Body, Query
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.staticfiles import StaticFiles
 from dotenv import load_dotenv
@@ -182,10 +182,10 @@ app = FastAPI(
 api_router = APIRouter(prefix="/api")
 
 
-# Create uploads directory
-uploads_dir = Path("uploads")
+# Create uploads directory (guaranteed absolute path)
+uploads_dir = ROOT_DIR / "uploads"
 uploads_dir.mkdir(exist_ok=True)
-app.mount("/uploads", StaticFiles(directory="uploads"), name="uploads")
+app.mount("/uploads", StaticFiles(directory=str(uploads_dir)), name="uploads")
 
 # Models
 class User(BaseModel):
@@ -731,6 +731,166 @@ async def upload_restaurant_image(restaurant_id: str, file: UploadFile = File(..
     await db.restaurants.update_one({"id": restaurant_id}, {"$set": {"image_url": image_url}})
     return {"image_url": image_url}
 
+# Media Builder & Optimization Routes
+@api_router.post("/media/upload-image")
+async def upload_and_compress_image(file: UploadFile = File(...)):
+    """Compresses uploaded image to WebP with orientation fix and lightweight optimization."""
+    if not (file.content_type.startswith('image/') or file.filename.lower().endswith(('.jpg', '.jpeg', '.png', '.webp', '.avif', '.gif'))):
+        raise HTTPException(status_code=400, detail="Uploaded file must be an image.")
+    content = await file.read()
+    if len(content) == 0:
+        raise HTTPException(status_code=400, detail="Empty file provided.")
+    try:
+        from media_processor import optimize_image
+        result = optimize_image(content, file.filename or "image.jpg")
+        return result
+    except Exception as e:
+        logger.error(f"Image optimization error: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to process image: {str(e)}")
+
+@api_router.post("/media/upload-video")
+async def upload_and_compress_video(file: UploadFile = File(...)):
+    """Compresses uploaded video using FFmpeg with faststart streaming flags."""
+    valid_exts = ('.mp4', '.webm', '.mov', '.avi', '.mkv')
+    if not (file.content_type.startswith('video/') or any(file.filename.lower().endswith(ext) for ext in valid_exts)):
+        raise HTTPException(status_code=400, detail="Uploaded file must be a video.")
+    content = await file.read()
+    if len(content) == 0:
+        raise HTTPException(status_code=400, detail="Empty video file provided.")
+    try:
+        from media_processor import optimize_video
+        result = optimize_video(content, file.filename or "video.mp4")
+        return result
+    except Exception as e:
+        logger.error(f"Video optimization error: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to process video: {str(e)}")
+
+@api_router.post("/media/upload-model")
+async def upload_3d_model(file: UploadFile = File(...)):
+    """Uploads and validates 3D model (.glb or .gltf) into lightweight binary GLB."""
+    valid_exts = ('.glb', '.gltf')
+    if not (any(file.filename.lower().endswith(ext) for ext in valid_exts) or 'model' in file.content_type or 'octet-stream' in file.content_type):
+        raise HTTPException(status_code=400, detail="File must be a 3D model (.glb or .gltf).")
+    content = await file.read()
+    if len(content) == 0:
+        raise HTTPException(status_code=400, detail="Empty 3D model file.")
+    try:
+        from media_processor import optimize_3d_model
+        result = optimize_3d_model(content, file.filename or "model.glb")
+        return result
+    except Exception as e:
+        logger.error(f"3D model optimization error: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to process 3D model: {str(e)}")
+
+@api_router.post("/media/convert-image-to-3d")
+async def convert_food_image_to_3d(
+    file: UploadFile = File(...),
+    plate_color: str = Form("auto"),
+    food_name: Optional[str] = Form(None)
+):
+    """Converts a 2D food image into an AR-ready 3D model (.glb) fast and reliably with 0 errors."""
+    if not (file.content_type.startswith('image/') or file.filename.lower().endswith(('.jpg', '.jpeg', '.png', '.webp', '.avif'))):
+        raise HTTPException(status_code=400, detail="Uploaded file must be an image.")
+    content = await file.read()
+    if len(content) == 0:
+        raise HTTPException(status_code=400, detail="Empty image file provided.")
+    try:
+        from media_processor import convert_image_to_3d_model
+        result = convert_image_to_3d_model(content, file.filename or "food.jpg", plate_color=plate_color, food_name=food_name)
+        return result
+    except Exception as e:
+        logger.error(f"3D conversion error: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to convert image to 3D: {str(e)}")
+
+@api_router.post("/media/analyze-food-image")
+async def analyze_food_image_route(file: UploadFile = File(...)):
+    """
+    Understand an uploaded food photo: detect what is actually on the plate
+    (name / type / sampled colour / confidence), the serving surface, and suggest
+    tableware. Returns everything the detection popup needs in one payload.
+    """
+    if not (file.content_type.startswith('image/') or file.filename.lower().endswith(('.jpg', '.jpeg', '.png', '.webp', '.avif'))):
+        raise HTTPException(status_code=400, detail="Uploaded file must be an image.")
+    content = await file.read()
+    if len(content) == 0:
+        raise HTTPException(status_code=400, detail="Empty image file provided.")
+    try:
+        from dish_analyzer import analyze_food_image
+        return analyze_food_image(content, file.filename or "food.jpg")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=f"Unreadable image: {str(e)}")
+    except Exception as e:
+        logger.error(f"Food image analysis error: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to analyze image: {str(e)}")
+
+@api_router.get("/media/dish-library")
+async def dish_library_route(q: str = Query("", description="Optional search query")):
+    """Search the food + tableware library, or list entries when no query is given."""
+    try:
+        import dish_library as lib
+        query = (q or "").strip()
+        results = lib.search_library(query, limit=24) if query else lib.get_all_library_entries()[:24]
+        return {
+            "query": query,
+            "count": len(results),
+            "results": results,
+            "additional_items": lib.additional_items_payload(),
+            "serving_surfaces": lib.serving_surface_payload(),
+            "serving_palette": lib.serving_palette_payload(),
+        }
+    except Exception as e:
+        logger.error(f"Dish library search error: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to search library: {str(e)}")
+
+@api_router.post("/media/compose-dish-3d")
+async def compose_dish_3d_route(payload: Dict[str, Any] = Body(...)):
+    """
+    Build ONE unified, genuinely three-dimensional model for a whole dish from a spec:
+
+        {
+          "serving": "plate|bowl|board|slate|none",
+          "serving_color": [r, g, b],
+          "foods":  [ {"name": "...", "type": "meat", "color": [r,g,b], "count": 1} ],
+          "extras": [ {"key": "spoon", "count": 2} ]
+        }
+
+    Foods given only as a name are resolved against the library first and fall back
+    to subject knowledge, so user-typed items are never dropped.
+    """
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="A JSON spec body is required.")
+    if not payload.get("foods") and not payload.get("extras"):
+        raise HTTPException(status_code=400, detail="Provide at least one food or extra item to model.")
+    try:
+        from dish_analyzer import resolve_requested_names
+        from dish_composer import compose_dish_3d
+
+        enriched_foods: List[Dict[str, Any]] = []
+        for item in payload.get("foods", []) or []:
+            if isinstance(item, str):
+                item = {"name": item}
+            if not isinstance(item, dict) or not str(item.get("name") or "").strip():
+                continue
+            entry = dict(item)
+            if not entry.get("type") or not entry.get("color"):
+                info_list = resolve_requested_names([entry["name"]])
+                if info_list:
+                    info = info_list[0]
+                    entry.setdefault("type", info["type"])
+                    entry.setdefault("color", info["color"])
+                    entry.setdefault("label", info["label"])
+            enriched_foods.append(entry)
+        if enriched_foods:
+            payload = dict(payload)
+            payload["foods"] = enriched_foods
+
+        return compose_dish_3d(payload)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Dish composition error: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to compose 3D dish: {str(e)}")
+
 # Food items routes
 @api_router.post("/restaurants/{restaurant_id}/food-items", response_model=FoodItem)
 async def create_food_item(
@@ -962,6 +1122,132 @@ async def get_food_library(category: Optional[str] = None, search: Optional[str]
         normalized.append(normalized_item)
     
     return normalized
+
+@api_router.get("/food-library/custom")
+async def get_custom_library_items(current_user: User = Depends(get_current_user)):
+    """
+    Returns custom-added and generated items (videos, images, 3D models)
+    belonging to the current user's restaurants.
+    Users strictly see only their own uploaded items, not others.
+    """
+    # Find all restaurants owned by the current user
+    user_restaurants = await db.restaurants.find({"owner_id": current_user.id}).to_list(100)
+    rest_ids = [r["id"] for r in user_restaurants]
+    rest_map = {r["id"]: r.get("name", "My Restaurant") for r in user_restaurants}
+    
+    if not rest_ids:
+        return []
+        
+    query = {
+        "restaurant_id": {"$in": rest_ids},
+        "preview_url": {"$regex": r"^/uploads/"}
+    }
+        
+    food_items = await db.food_items.find(query).sort("created_at", -1).to_list(1000)
+    
+    results = []
+    for item in food_items:
+        p_type = item.get("preview_type", "3d_model")
+        p_url = item.get("preview_url") or ""
+        
+        # Only include items that have an actual preview URL in uploads
+        if not p_url or not p_url.startswith("/uploads/"):
+            continue
+            
+        is_3d = p_type == "3d_model" or p_url.lower().endswith((".glb", ".gltf"))
+        is_vid = p_type == "360_video" or p_url.lower().endswith((".mp4", ".webm", ".mov"))
+        actual_type = "3d_model" if is_3d else ("360_video" if is_vid else "2d_image")
+        
+        # Locate thumbnail if available
+        thumb_url = None
+        if actual_type == "2d_image":
+            thumb_url = p_url
+        elif actual_type == "3d_model":
+            # Check for corresponding food_thumb_*.webp
+            fn = p_url.split("/uploads/")[-1].split("?")[0]
+            parts = fn.split("_")
+            if len(parts) >= 2:
+                uid = parts[-1].split(".")[0]
+                possible_thumb = uploads_dir / f"food_thumb_{uid}.webp"
+                if possible_thumb.exists():
+                    thumb_url = f"/uploads/food_thumb_{uid}.webp"
+        
+        created_at_val = item.get("created_at")
+        if isinstance(created_at_val, datetime):
+            created_at_str = created_at_val.isoformat()
+        else:
+            created_at_str = str(created_at_val or datetime.now(timezone.utc).isoformat())
+
+        results.append({
+            "id": item["id"],
+            "name": item.get("name", "Custom Item"),
+            "category": item.get("category", "main_course"),
+            "description": item.get("description", ""),
+            "price": item.get("price", 0),
+            "currency": item.get("currency", "INR"),
+            "preview_type": actual_type,
+            "preview_url": p_url,
+            "file_url": p_url,
+            "thumbnail_url": thumb_url,
+            "model_url": p_url if actual_type == "3d_model" else None,
+            "model_glb_url": p_url if actual_type == "3d_model" else None,
+            "video_url": p_url if actual_type == "360_video" else None,
+            "image_url": p_url if actual_type == "2d_image" else None,
+            "restaurant_id": item.get("restaurant_id"),
+            "restaurant_name": rest_map.get(item.get("restaurant_id"), "My Restaurant"),
+            "tags": [item.get("category", "custom"), actual_type, "custom_upload"],
+            "is_custom": True,
+            "created_at": created_at_str
+        })
+        
+    return results
+
+@api_router.delete("/food-library/custom/{item_id}")
+async def delete_custom_library_item(item_id: str, current_user: User = Depends(get_current_user)):
+    """Deletes a custom item belonging to the user's restaurant and permanently unlinks uploaded files and thumbnails from disk."""
+    item = await db.food_items.find_one({"id": item_id})
+    if not item:
+        raise HTTPException(status_code=404, detail="Custom item not found.")
+        
+    rest = await db.restaurants.find_one({"id": item["restaurant_id"]})
+    if not rest or (rest["owner_id"] != current_user.id and current_user.role not in ["admin", "super_admin"]):
+        raise HTTPException(status_code=403, detail="Not authorized to delete this item.")
+        
+    # Unlink local file and all associated artifacts from uploads
+    p_url = item.get("preview_url") or ""
+    if p_url and "/uploads/" in p_url:
+        filename = p_url.split("/uploads/")[-1].split("?")[0]
+        disk_path = uploads_dir / filename
+        if disk_path.exists():
+            try:
+                disk_path.unlink()
+            except Exception as e:
+                logger.warning(f"Could not unlink {disk_path}: {e}")
+        # Clean up any associated thumbnails or intermediate files with same ID
+        parts = filename.split("_")
+        if len(parts) >= 2:
+            uid = parts[-1].split(".")[0]
+            if len(uid) >= 6:
+                for related_file in uploads_dir.glob(f"*{uid}*"):
+                    try:
+                        related_file.unlink()
+                    except Exception:
+                        pass
+
+    # Also clean up thumbnail_url if explicitly specified
+    t_url = item.get("thumbnail_url") or ""
+    if t_url and "/uploads/" in t_url:
+        t_name = t_url.split("/uploads/")[-1].split("?")[0]
+        t_path = uploads_dir / t_name
+        if t_path.exists():
+            try:
+                t_path.unlink()
+            except Exception:
+                pass
+
+    await db.food_items.delete_one({"id": item_id})
+    await db.qr_codes.delete_one({"food_item_id": item_id})
+    return {"message": "Custom item deleted successfully"}
 
 # Analytics routes
 @api_router.post("/analytics/scan")
