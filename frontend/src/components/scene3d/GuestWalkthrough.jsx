@@ -38,10 +38,12 @@ import SceneRenderer from './SceneRenderer';
 import {
   ACCESSIBILITY_FILTERS,
   LIGHTING_OPTIONS,
+  LIGHTING_PRESETS,
   OCCASION_TAGS,
   SCENE_TABLE_STATUS,
   WAITER_REASONS,
 } from './sceneUtils';
+import MenuCardOverlay from './MenuCardOverlay';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 const API = `${BACKEND_URL}/api`;
@@ -67,52 +69,110 @@ function minutesUntil(iso) {
   return Math.round((new Date(iso).getTime() - Date.now()) / 60000);
 }
 
-// Lightweight WebAudio cafe ambience (muted by default, 0 external assets).
+// Free native browser TTS helper for Maya at Reception (zero paid APIs).
+function speakReception(text, enabled) {
+  if (!enabled || !text) return;
+  try {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const synth = window.speechSynthesis;
+    synth.cancel();
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.rate = 0.98;
+    utter.pitch = 1.05;
+    utter.volume = 0.92;
+    const voices = synth.getVoices() || [];
+    const preferred =
+      voices.find((v) => /en-IN/i.test(v.lang)) ||
+      voices.find((v) => /female|samantha|zira|karen|veena|heera/i.test(v.name)) ||
+      voices.find((v) => /^en/i.test(v.lang));
+    if (preferred) utter.voice = preferred;
+    synth.speak(utter);
+  } catch (e) {
+    /* silently ignore if browser blocks TTS */
+  }
+}
+
+// Audible warm lounge ambient chord pad (pure WebAudio synthesis, 0 external files).
 function useAmbientAudio(enabled) {
   const ctxRef = useRef(null);
-  const nodeRef = useRef(null);
+  const timerRef = useRef(null);
+  const masterRef = useRef(null);
+
   useEffect(() => {
     if (!enabled) {
-      if (nodeRef.current) {
-        try { nodeRef.current.stop(); } catch (e) { /* ignore */ }
-        nodeRef.current = null;
+      if (timerRef.current) {
+        clearInterval(timerRef.current);
+        timerRef.current = null;
       }
+      if (masterRef.current && ctxRef.current) {
+        try {
+          masterRef.current.gain.setTargetAtTime(0.0001, ctxRef.current.currentTime, 0.15);
+        } catch (e) { /* ignore */ }
+      }
+      try { window.speechSynthesis?.cancel(); } catch (e) { /* ignore */ }
       return undefined;
     }
+
     try {
       const Ctx = window.AudioContext || window.webkitAudioContext;
       if (!Ctx) return undefined;
       const ctx = ctxRef.current || new Ctx();
       ctxRef.current = ctx;
-      const bufferSize = 2 * ctx.sampleRate;
-      const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
-      const data = buffer.getChannelData(0);
-      let last = 0;
-      for (let i = 0; i < bufferSize; i += 1) {
-        const white = Math.random() * 2 - 1;
-        last = (last + 0.02 * white) / 1.02;
-        data[i] = last * 3.0;
-      }
-      const src = ctx.createBufferSource();
-      src.buffer = buffer;
-      src.loop = true;
+      if (ctx.state === 'suspended') ctx.resume();
+
+      const master = ctx.createGain();
+      master.gain.value = 0.14;
       const filter = ctx.createBiquadFilter();
       filter.type = 'lowpass';
-      filter.frequency.value = 680;
-      const gain = ctx.createGain();
-      gain.gain.value = 0.04;
-      src.connect(filter);
-      filter.connect(gain);
-      gain.connect(ctx.destination);
-      src.start();
-      nodeRef.current = src;
+      filter.frequency.value = 980;
+      master.connect(filter);
+      filter.connect(ctx.destination);
+      masterRef.current = master;
+
+      // Soft jazz/lounge chord progression: Fmaj7 -> Em7 -> Dm7 -> Cmaj7
+      const chords = [
+        [174.61, 220.0, 261.63, 329.63],
+        [164.81, 196.0, 246.94, 293.66],
+        [146.83, 174.61, 220.0, 261.63],
+        [130.81, 164.81, 196.0, 246.94],
+      ];
+      let step = 0;
+
+      const playChord = () => {
+        if (!ctxRef.current || ctxRef.current.state === 'closed') return;
+        const now = ctx.currentTime;
+        const notes = chords[step % chords.length];
+        step += 1;
+        notes.forEach((freq, i) => {
+          const osc = ctx.createOscillator();
+          const g = ctx.createGain();
+          osc.type = i % 2 === 0 ? 'sine' : 'triangle';
+          osc.frequency.value = freq;
+          g.gain.setValueAtTime(0.0001, now);
+          g.gain.exponentialRampToValueAtTime(0.16 / notes.length, now + 0.8);
+          g.gain.exponentialRampToValueAtTime(0.0001, now + 4.4);
+          osc.connect(g);
+          g.connect(master);
+          osc.start(now);
+          osc.stop(now + 4.6);
+        });
+      };
+
+      playChord();
+      timerRef.current = setInterval(playChord, 4200);
     } catch (e) {
-      /* ignore */
+      /* ignore audio errors */
     }
+
     return () => {
-      if (nodeRef.current) {
-        try { nodeRef.current.stop(); } catch (e) { /* ignore */ }
-        nodeRef.current = null;
+      if (timerRef.current) {
+        clearInterval(timerRef.current);
+        timerRef.current = null;
+      }
+      if (masterRef.current && ctxRef.current) {
+        try {
+          masterRef.current.gain.setTargetAtTime(0.0001, ctxRef.current.currentTime, 0.15);
+        } catch (e) { /* ignore */ }
       }
     };
   }, [enabled]);
@@ -378,6 +438,7 @@ export default function GuestWalkthrough() {
           onArrive: () => {
             setCelebrateKey((k) => k + 1);
             toast.success('Welcome! Enjoy your visit ✨');
+            speakReception(`Welcome to ${restaurantName || 'our venue'}! Enjoy your visit.`, ambientOn);
           },
         },
         insideAisle,
@@ -390,7 +451,12 @@ export default function GuestWalkthrough() {
         setPreviewView({
           position: [recStand.x + 3.8, 3.6, recStand.z + 4.8],
           target: [recPos.x, 1.25, recPos.z],
+          _k: Date.now(),
         });
+        speakReception(
+          `Hello, I am Maya at Reception. Please choose your date, party size, and preferred time slot, then tap any green table to preview.`,
+          ambientOn,
+        );
       },
       1500,
     );
@@ -446,7 +512,17 @@ export default function GuestWalkthrough() {
     return [selectedSceneId];
   }, [occasion, selectedSceneId]);
 
-  const viewScene = useMemo(() => (scene && lighting ? { ...scene, lighting } : scene), [scene, lighting]);
+  const viewScene = useMemo(() => {
+    if (!scene || !lighting) return scene;
+    const preset = LIGHTING_PRESETS[lighting];
+    if (!preset) return { ...scene, lighting };
+    return {
+      ...scene,
+      lighting,
+      lighting_values: preset,
+      background: preset.background,
+    };
+  }, [scene, lighting]);
   const floorLevels = useMemo(() => scene?.floors || [{ level: 0, name: 'Ground Floor', y: 0 }], [scene]);
 
   const cartLines = useMemo(() => Object.values(cart), [cart]);
@@ -524,6 +600,30 @@ export default function GuestWalkthrough() {
       return next;
     });
 
+  const removeOneFromCart = (itemId) =>
+    setCart((c) => {
+      const cur = c[itemId];
+      if (!cur) return c;
+      if (cur.quantity <= 1) {
+        const next = { ...c };
+        delete next[itemId];
+        return next;
+      }
+      return { ...c, [itemId]: { ...cur, quantity: cur.quantity - 1 } };
+    });
+
+  const resetCamera = useCallback(() => {
+    const [w, d] = scene?.ground?.size || [18, 18];
+    const lvlCount = scene?.floors?.length || 1;
+    setActiveFloor('all');
+    setPreviewView({
+      position: [w * 0.55, 11 + lvlCount * 2.4, d * 0.92 + 7],
+      target: [0, 1.2, 0],
+      _k: Date.now(),
+    });
+    toast.info('Camera reset to overview');
+  }, [scene]);
+
   const openSession = async () => {
     const tableId = booking?.table_id;
     if (!tableId) return null;
@@ -581,6 +681,10 @@ export default function GuestWalkthrough() {
       setStage('booked');
       setCelebrateKey((k) => k + 1);
       toast.success(WELCOME_LINE);
+      speakReception(
+        `Your table ${confirmRes.data.table_label || selectedTable?.label || ''} is confirmed. ${WELCOME_LINE}`,
+        ambientOn,
+      );
 
       // Walk the avatar smoothly to the booked table and seat them!
       const st = sceneTables.find((t) => t.id === selectedSceneId);
@@ -593,6 +697,7 @@ export default function GuestWalkthrough() {
             setPreviewView({
               position: [st.position.x + 3.2, y + 3.6, st.position.z + 4.2],
               target: [st.position.x, y + 0.85, st.position.z],
+              _k: Date.now(),
             });
           },
           1500,
@@ -613,6 +718,7 @@ export default function GuestWalkthrough() {
       const res = await axios.post(`${API}/v2/public/bookings/arrive`, { token: booking.token });
       setBooking((b) => ({ ...b, status: res.data.status || 'seated' }));
       toast.success('Welcome! Your table is ready.');
+      speakReception('Welcome! Your table is ready. Enjoy your dining experience.', ambientOn);
     } catch (e) {
       toast.error(e.response?.data?.detail || 'Could not confirm arrival');
     } finally {
@@ -630,6 +736,7 @@ export default function GuestWalkthrough() {
       setCooldownUntil(Date.now() + 60000);
       setShowWaiterChips(false);
       toast.success(`Waiter notified — ${reason}`);
+      speakReception(`A waiter has been notified for ${reason}.`, ambientOn);
     } catch (e) {
       toast.error(e.response?.data?.detail || 'Call failed');
     }
@@ -655,6 +762,7 @@ export default function GuestWalkthrough() {
         channel: 'table_qr',
       });
       toast.success('Order sent to the kitchen');
+      speakReception('Your order has been sent to the kitchen.', ambientOn);
       setCart({});
       setShowMenuAdd(false);
     } catch (e) {
@@ -740,6 +848,7 @@ export default function GuestWalkthrough() {
       {/* FULL-VIEWPORT 3D WORLD */}
       <SceneRenderer
         scene={viewScene}
+        lightingOverride={lighting}
         statusById={statusById}
         highlightTableId={selectedSceneId}
         markerTableIds={markerTableIds}
@@ -805,12 +914,16 @@ export default function GuestWalkthrough() {
           )}
 
           <select
-            value={lighting || ''}
-            onChange={(e) => setLighting(e.target.value || null)}
+            value={lighting || scene?.lighting || 'warm_evening'}
+            onChange={(e) => {
+              const next = e.target.value || null;
+              setLighting(next);
+              const opt = LIGHTING_OPTIONS.find((o) => o.id === next);
+              if (opt) toast.success(`Lighting: ${opt.label}`);
+            }}
             className="rounded-lg border border-white/15 bg-slate-900/90 px-2 py-1 text-[11px] text-slate-200 focus:outline-none"
             title="Lighting"
           >
-            <option value="">Lighting</option>
             {LIGHTING_OPTIONS.map((o) => (
               <option key={o.id} value={o.id}>{o.label}</option>
             ))}
@@ -818,20 +931,44 @@ export default function GuestWalkthrough() {
 
           <button
             type="button"
-            onClick={() => setPreviewView(null)}
+            onClick={resetCamera}
             className="rounded-lg p-1.5 text-slate-300 hover:bg-white/10 hover:text-white"
-            title="Reset camera"
+            title="Reset camera to overview"
           >
             <Compass className="h-4 w-4" />
           </button>
 
           <button
             type="button"
-            onClick={() => setAmbientOn((v) => !v)}
-            className="rounded-lg p-1.5 text-slate-300 hover:bg-white/10 hover:text-white"
-            title="Ambient audio"
+            onClick={() => {
+              const next = !ambientOn;
+              setAmbientOn(next);
+              if (next) {
+                toast.success('Lounge music & Maya Reception Voice ON');
+                if (stage === 'outside') {
+                  speakReception(
+                    `Welcome to ${restaurantName || 'DishLook Venue'}! Tap Enter Venue whenever you are ready, and I will guide you to Reception.`,
+                    true,
+                  );
+                } else if (stage === 'reception') {
+                  const openCount = currentSlot?.available_count ?? 0;
+                  speakReception(
+                    `Hi, I am Maya at Reception. For ${form.partySize} guests${currentSlot ? ` at ${currentSlot.label}` : ''}, we have ${openCount} tables open. Select your time, pick a green table, or swipe our menu to pre-order.`,
+                    true,
+                  );
+                } else if (stage === 'booked') {
+                  speakReception(WELCOME_LINE, true);
+                }
+              } else {
+                toast.info('Audio & Voice muted');
+              }
+            }}
+            className={`flex items-center gap-1 rounded-lg px-2 py-1.5 text-[11px] transition ${
+              ambientOn ? 'bg-amber-500/20 text-amber-300' : 'text-slate-300 hover:bg-white/10 hover:text-white'
+            }`}
+            title="Toggle lounge music & Reception voice guide"
           >
-            {ambientOn ? <Volume2 className="h-4 w-4 text-amber-300" /> : <VolumeX className="h-4 w-4" />}
+            {ambientOn ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
           </button>
         </div>
       </div>
@@ -1108,37 +1245,6 @@ export default function GuestWalkthrough() {
                       </div>
                     )}
 
-                    {showMenuAdd && (
-                      <div className="max-h-36 space-y-1 overflow-y-auto rounded-2xl border border-white/10 bg-slate-900/70 p-2">
-                        {menuItems.length === 0 && (
-                          <p className="py-2 text-center text-[11px] text-slate-500">No menu items available.</p>
-                        )}
-                        {menuItems.slice(0, 40).map((item) => {
-                          const qty = cart[item.id]?.quantity || 0;
-                          return (
-                            <div key={item.id} className="flex items-center justify-between gap-2 rounded-lg bg-slate-950/60 px-2 py-1 text-[11px]">
-                              <span className="truncate text-slate-200">
-                                {item.name} <span className="text-slate-500">{currency}{Number(item.price || 0).toFixed(0)}</span>
-                              </span>
-                              <span className="flex shrink-0 items-center gap-1">
-                                {qty > 0 && (
-                                  <>
-                                    <button type="button" onClick={() => removeFromCart(item.id)} className="rounded bg-slate-800 px-1.5 text-slate-300">
-                                      <X className="h-3 w-3" />
-                                    </button>
-                                    <span className="w-4 text-center">{qty}</span>
-                                  </>
-                                )}
-                                <button type="button" onClick={() => addToCart(item)} className="rounded bg-orange-600 px-1.5 text-white">
-                                  <PlusCircle className="h-3 w-3" />
-                                </button>
-                              </span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-
                     <label className="flex items-center justify-between gap-2 rounded-xl border border-amber-400/25 bg-amber-950/25 px-2.5 py-1.5 text-[11px] text-amber-200">
                       <span>Simulate / Bypass Advance Payment (Demo)</span>
                       <Switch checked={demoPay} onCheckedChange={setDemoPay} />
@@ -1196,34 +1302,6 @@ export default function GuestWalkthrough() {
                   {r}
                 </button>
               ))}
-            </div>
-          )}
-
-          {showMenuAdd && (
-            <div className="pointer-events-auto w-full max-w-sm space-y-2 rounded-2xl border border-white/15 bg-slate-950/88 p-3 backdrop-blur-xl">
-              <div className="flex items-center justify-between text-xs font-semibold text-white">
-                <span>Order / Add-On</span>
-                <button type="button" onClick={() => setShowMenuAdd(false)} className="text-slate-400 hover:text-white">
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-              <div className="max-h-36 space-y-1 overflow-y-auto">
-                {menuItems.slice(0, 40).map((item) => {
-                  const qty = cart[item.id]?.quantity || 0;
-                  return (
-                    <div key={item.id} className="flex items-center justify-between rounded-lg bg-slate-900 px-2 py-1 text-xs">
-                      <span className="truncate">{item.name} · {currency}{Number(item.price || 0).toFixed(0)}</span>
-                      <span className="flex items-center gap-1">
-                        {qty > 0 && <span className="text-amber-300">x{qty}</span>}
-                        <button type="button" onClick={() => addToCart(item)} className="rounded bg-orange-600 px-1.5 py-0.5 text-white">+</button>
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-              <Button size="sm" className="w-full bg-orange-600 hover:bg-orange-700" disabled={busy} onClick={placeOrder}>
-                Send Order ({currency}{cartTotal.toFixed(0)})
-              </Button>
             </div>
           )}
 
@@ -1308,6 +1386,23 @@ export default function GuestWalkthrough() {
             <ArrowRight className="h-4 w-4" />
           </button>
         </div>
+      )}
+
+      {/* SWIPEABLE DISHLOOK MENU CARD OVERLAY (Pre-Order & Order / Add-On) */}
+      {showMenuAdd && (
+        <MenuCardOverlay
+          menuItems={menuItems}
+          cart={cart}
+          cartTotal={cartTotal}
+          currency={currency}
+          restaurantName={restaurantName}
+          mode={stage === 'booked' ? 'order' : 'preorder'}
+          busy={busy}
+          onAdd={addToCart}
+          onRemoveOne={removeOneFromCart}
+          onSubmit={placeOrder}
+          onClose={() => setShowMenuAdd(false)}
+        />
       )}
     </div>
   );

@@ -2,10 +2,14 @@ import React from 'react';
 import { Object3D } from 'three';
 import { Html, RoundedBox } from '@react-three/drei';
 import { dimsOf } from './sceneUtils';
+import PropMesh from '../scene3d/PropMesh';
 
-// Single 3D node from the floor scene graph.
+// Single 3D node from the floor scene graph. Renders detailed multi-part
+// procedural Venue Studio recipes when `propRecipe` is supplied, falling back
+// to crisp basic geometry for the 11 quick-draft objects.
 export function FloorObject({
   obj,
+  propRecipe = null,
   selected = false,
   marked = false,
   statusColor = null,
@@ -23,6 +27,7 @@ export function FloorObject({
   const groupProps = {
     position: [obj.position?.x || 0, obj.position?.y || 0, obj.position?.z || 0],
     rotation: [obj.rotation?.x || 0, obj.rotation?.y || 0, obj.rotation?.z || 0],
+    scale: [obj.scale?.x || 1, obj.scale?.y || 1, obj.scale?.z || 1],
   };
 
   const material = (color) => (
@@ -45,7 +50,9 @@ export function FloorObject({
 
   let mesh = null;
 
-  if (obj.kind === 'table' && obj.shape === 'round') {
+  if (propRecipe && propRecipe.parts?.length) {
+    mesh = <PropMesh recipe={propRecipe} />;
+  } else if (obj.kind === 'table' && obj.shape === 'round') {
     const radius = Math.max(width, depth) / 2;
     mesh = (
       <>

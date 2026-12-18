@@ -713,6 +713,7 @@ export default function SceneRenderer({
   followCamera = false,
   activeFloor = 'all',
   celebrateKey = 0,
+  lightingOverride = null,
   className = '',
   style,
   onTableSelect,
@@ -727,9 +728,13 @@ export default function SceneRenderer({
       ? rawScene.scene || rawScene
       : rawScene;
 
-  const lightingKey = scene?.lighting || 'warm_evening';
-  const preset = scene?.lighting_values || LIGHTING_PRESETS[lightingKey] || LIGHTING_PRESETS.warm_evening;
-  const bg = scene?.background || preset.background;
+  const lightingKey = lightingOverride || scene?.lighting || 'warm_evening';
+  const preset =
+    (lightingOverride && LIGHTING_PRESETS[lightingOverride]) ||
+    LIGHTING_PRESETS[lightingKey] ||
+    scene?.lighting_values ||
+    LIGHTING_PRESETS.warm_evening;
+  const bg = lightingOverride ? preset.background : (scene?.background || preset.background);
   const groundColor = scene?.ground?.color || '#2a2e38';
   const catalog = scene?.catalog || {};
   const isEvening = preset.mode === 'evening';
@@ -888,10 +893,10 @@ export default function SceneRenderer({
           </>
         )}
 
-        <Environment resolution={128} frames={1}>
-          <Lightformer intensity={isEvening ? 0.55 : 1.25} position={[0, 8, -10]} scale={[18, 8, 1]} color="#ffffff" />
-          <Lightformer intensity={0.8} position={[-8, 5, 5]} scale={[10, 10, 1]} color={preset.color || '#fbbf24'} />
-          <Lightformer intensity={0.55} position={[8, 4, -5]} rotation-y={-Math.PI / 2} scale={[10, 10, 1]} color="#7dd3fc" />
+        <Environment key={lightingKey} resolution={128} frames={1}>
+          <Lightformer intensity={isEvening ? 0.55 : 1.35} position={[0, 8, -10]} scale={[18, 8, 1]} color={isEvening ? '#cbd5e1' : '#ffffff'} />
+          <Lightformer intensity={isEvening ? 0.85 : 0.95} position={[-8, 5, 5]} scale={[10, 10, 1]} color={preset.color || '#fbbf24'} />
+          <Lightformer intensity={0.6} position={[8, 4, -5]} rotation-y={-Math.PI / 2} scale={[10, 10, 1]} color={preset.sky_top || '#7dd3fc'} />
           <Lightformer intensity={0.35} position={[0, -5, 0]} rotation-x={Math.PI / 2} scale={[18, 18, 1]} color={groundColor} />
         </Environment>
 

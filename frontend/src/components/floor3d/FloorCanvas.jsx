@@ -21,6 +21,7 @@ function CameraRig({ view, controlsRef }) {
 
 export default function FloorCanvas({
   objects = [],
+  propCatalogById = {},
   lighting,
   backgroundColor,
   selectedId = null,
@@ -84,7 +85,7 @@ export default function FloorCanvas({
   return (
     <Canvas
       shadows
-      dpr={[1, 1.75]}
+      dpr={[1, 1.5]}
       camera={{ position: [0, 13, 15], fov: 45 }}
       className={className}
       style={style}
@@ -127,20 +128,24 @@ export default function FloorCanvas({
       </mesh>
       <gridHelper args={[gridSize, Math.round(gridSize), '#94a3b8', '#cbd5e1']} position={[0, 0.002, 0]} />
 
-      {objects.map((obj) => (
-        <FloorObject
-          key={obj.id}
-          obj={obj}
-          selected={obj.id === selectedId}
-          marked={markedIds.includes(obj.id)}
-          statusColor={statusColorFor(obj)}
-          heatColor={heatColorFor(obj)}
-          showLabel={showLabels}
-          interactive={interactive}
-          onSelect={onSelect}
-          onDragStart={interactive && onBeginDrag ? onBeginDrag : undefined}
-        />
-      ))}
+      {objects.map((obj) => {
+        const pid = obj.meta?.prop_id || obj.prop_id;
+        return (
+          <FloorObject
+            key={obj.id}
+            obj={obj}
+            propRecipe={pid ? propCatalogById[pid] : null}
+            selected={obj.id === selectedId}
+            marked={markedIds.includes(obj.id)}
+            statusColor={statusColorFor(obj)}
+            heatColor={heatColorFor(obj)}
+            showLabel={showLabels}
+            interactive={interactive}
+            onSelect={onSelect}
+            onDragStart={interactive && onBeginDrag ? onBeginDrag : undefined}
+          />
+        );
+      })}
 
       {chairTransforms.length > 0 && <InstancedChairs transforms={chairTransforms} />}
       {figureTransforms.length > 0 && <InstancedFigures transforms={figureTransforms} />}

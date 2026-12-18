@@ -50,7 +50,7 @@ export default function Floor2DMap({
 
   const endDrag = () => {
     setLocalDrag(null);
-    if (onDragEnd) onDragEnd();
+    if (onEndDrag) onEndDrag();
   };
 
   return (

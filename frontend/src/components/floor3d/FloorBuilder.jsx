@@ -25,6 +25,7 @@ import {
   Undo2,
   Redo2,
   Magnet,
+  Search,
 } from 'lucide-react';
 
 import { Button } from '../ui/button';
@@ -129,6 +130,13 @@ export default function FloorBuilder() {
   const [mergeSelection, setMergeSelection] = useState([]);
   const [newZone, setNewZone] = useState('');
 
+  // Shared 241+ Venue Studio object catalog available directly inside Layout mode.
+  const [propCatalog, setPropCatalog] = useState([]);
+  const [propGroups, setPropGroups] = useState([]);
+  const [propSearch, setPropSearch] = useState('');
+  const [propCategory, setPropCategory] = useState('all');
+  const [paletteTab, setPaletteTab] = useState('studio');
+
   // Undo / redo stack over the layout's editable objects.
   const objectsRef = useRef(objects);
   const historyRef = useRef([]);
@@ -222,14 +230,25 @@ export default function FloorBuilder() {
     let cancelled = false;
     (async () => {
       try {
-        const res = await axios.get(`${API}/v2/restaurants/${restaurantId}/floors`);
+        const [floorsRes, propsRes] = await Promise.allSettled([
+          axios.get(`${API}/v2/restaurants/${restaurantId}/floors`),
+          axios.get(`${API}/v2/scene/props`, { params: { include_parts: true } }),
+        ]);
         if (cancelled) return;
-        setFloors(res.data);
-        if (res.data.length) {
-          setActiveFloorId(res.data[0].id);
+        if (floorsRes.status === 'fulfilled') {
+          setFloors(floorsRes.value.data);
+          if (floorsRes.value.data.length) {
+            setActiveFloorId(floorsRes.value.data[0].id);
+          }
+        } else {
+          toast.error(floorsRes.reason?.response?.data?.detail || 'Failed to load floors');
+        }
+        if (propsRes.status === 'fulfilled') {
+          setPropCatalog(propsRes.value.data.props || []);
+          setPropGroups(propsRes.value.data.groups || []);
         }
       } catch (err) {
-        toast.error(err.response?.data?.detail || 'Failed to load floors');
+        toast.error('Failed to load floor builder data');
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -266,6 +285,76 @@ export default function FloorBuilder() {
       }
     })();
   }, [heatmap, activeFloorId, restaurantId]);
+
+  const propCatalogById = useMemo(() => {
+    const map = {};
+    propCatalog.forEach((p) => { map[p.id] = p; });
+    return map;
+  }, [propCatalog]);
+
+  const filteredProps = useMemo(
+    () =>
+      propCatalog.filter((p) => {
+        if (propCategory !== 'all' && p.category !== propCategory) return false;
+        if (propSearch && !`${p.name} ${p.id} ${(p.tags || []).join(' ')}`.toLowerCase().includes(propSearch.toLowerCase())) return false;
+        return true;
+      }),
+    [propCatalog, propCategory, propSearch],
+  );
+
+  // Maps any of the 241+ Venue Studio props into a LayoutObject that persists
+  // its `meta.prop_id` and renders its real multi-part 3D recipe in FloorCanvas.
+  const addStudioProp = (prop) => {
+    snapshot();
+    const cat = prop.category || '';
+    let kind = 'decor';
+    let shape = null;
+    if (cat === 'tables' && (prop.seats || 0) > 0) {
+      kind = 'table';
+      shape = /round|bistro|cocktail|high_top/i.test(prop.id) ? 'round' : 'rect';
+    } else if ((cat === 'sofa' || /booth|banquette/i.test(prop.id)) && (prop.seats || 0) > 0) {
+      kind = 'booth';
+      shape = 'booth';
+    } else if (cat === 'bar') {
+      kind = 'bar';
+    } else if (cat === 'wayfinding' && /reception|podium/i.test(prop.id)) {
+      kind = 'counter';
+    } else if (cat === 'nature') {
+      kind = 'plant';
+    } else if (/gate|arch/i.test(prop.id)) {
+      kind = 'entrance';
+    } else if (/wall|screen|jaali|partition/i.test(prop.id)) {
+      kind = 'wall';
+    } else if (/column|pillar/i.test(prop.id)) {
+      kind = 'pillar';
+    }
+
+    const n = objects.length;
+    const fp = prop.footprint || { w: 1.2, d: 1.2, h: 1.0 };
+    const seats = Number(prop.seats) || 0;
+    const item = {
+      id: `obj_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+      kind,
+      label: prop.name,
+      table_id: null,
+      position: { x: snapValue(((n % 5) - 2) * 2.2), y: 0, z: snapValue((Math.floor(n / 5) % 5 - 2) * 2.2) },
+      rotation: { x: 0, y: 0, z: 0 },
+      scale: { x: 1, y: 1, z: 1 },
+      geometry: { width: Number(fp.w) || 1.2, depth: Number(fp.d) || 1.2, height: Number(fp.h) || 1.0 },
+      color: kind === 'table' ? '#f59e0b' : kind === 'booth' ? '#8b5cf6' : '#64748b',
+      zone: null,
+      tags: prop.tags || [],
+      shape,
+      min_seats: seats > 0 ? Math.max(1, seats - 2) : null,
+      max_seats: seats > 0 ? seats : null,
+      combinable_with: [],
+      perks: [],
+      meta: { prop_id: prop.id, category: cat },
+    };
+    setObjects((prev) => [...prev, item]);
+    setSelectedId(item.id);
+    toast.success(`Added ${prop.name}`);
+  };
 
   // ---- object mutations ------------------------------------------------------
   const addObject = (paletteItem) => {
@@ -654,24 +743,103 @@ export default function FloorBuilder() {
               </div>
             </div>
 
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[200px_1fr_320px]">
-          {/* Palette */}
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[280px_1fr_320px]">
+          {/* Palette: All 241+ Venue Studio Objects + Classic 11 Quick-Draft */}
           <Card className="h-fit">
             <CardContent className="p-3">
-              <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Add object</p>
-              <div className="grid grid-cols-2 gap-2">
-                {PALETTE.map((item) => (
-                  <button
-                    key={item.label}
-                    type="button"
-                    onClick={() => addObject(item)}
-                    className="flex flex-col items-center gap-1 rounded-lg border border-slate-200 bg-white p-2 text-[11px] text-slate-600 transition-colors hover:border-orange-400 hover:text-orange-700"
-                  >
-                    <KindGlyph icon={item.icon} className="h-5 w-5" />
-                    {item.label}
-                  </button>
-                ))}
+              <div className="mb-2 flex items-center justify-between">
+                <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Add object</p>
+                <span className="text-[10px] font-medium text-orange-600">
+                  {propCatalog.length > 0 ? `${propCatalog.length} items` : '11 items'}
+                </span>
               </div>
+
+              <Tabs value={paletteTab} onValueChange={setPaletteTab}>
+                <TabsList className="mb-2 grid w-full grid-cols-2">
+                  <TabsTrigger value="studio" className="text-[11px]">
+                    All ({propCatalog.length || 0})
+                  </TabsTrigger>
+                  <TabsTrigger value="basic" className="text-[11px]">
+                    Basic (11)
+                  </TabsTrigger>
+                </TabsList>
+
+                <TabsContent value="studio" className="space-y-2">
+                  <div className="relative">
+                    <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+                    <Input
+                      placeholder="Search sofa, bar, jaali, NPC…"
+                      value={propSearch}
+                      onChange={(e) => setPropSearch(e.target.value)}
+                      className="h-8 pl-8 text-xs"
+                    />
+                  </div>
+                  <div className="flex max-h-24 flex-wrap gap-1 overflow-y-auto pr-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setPropCategory('all')}
+                      className={cn(
+                        'rounded-full border px-2 py-0.5 text-[10px]',
+                        propCategory === 'all' ? 'border-orange-500 bg-orange-500 text-white' : 'border-slate-200 text-slate-600'
+                      )}
+                    >
+                      All
+                    </button>
+                    {propGroups.map((g) => (
+                      <button
+                        key={g.id}
+                        type="button"
+                        onClick={() => setPropCategory(g.id)}
+                        className={cn(
+                          'rounded-full border px-2 py-0.5 text-[10px]',
+                          propCategory === g.id ? 'border-orange-500 bg-orange-500 text-white' : 'border-slate-200 text-slate-600 hover:border-orange-300'
+                        )}
+                      >
+                        {g.name}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="grid max-h-[42vh] grid-cols-2 gap-1.5 overflow-y-auto pr-1">
+                    {filteredProps.map((prop) => (
+                      <button
+                        key={prop.id}
+                        type="button"
+                        onClick={() => addStudioProp(prop)}
+                        className="group flex flex-col items-start rounded-lg border border-slate-200 bg-white p-1.5 text-left transition-colors hover:border-orange-400 hover:bg-orange-50/40"
+                      >
+                        <div className="flex w-full items-center justify-between gap-1">
+                          <span className="truncate text-[10px] font-medium text-slate-800">{prop.name}</span>
+                          <Plus className="h-3 w-3 shrink-0 text-orange-500 opacity-60 group-hover:opacity-100" />
+                        </div>
+                        <span className="text-[9px] text-slate-400">
+                          {prop.part_count || 0}p{prop.seats ? ` · ${prop.seats} seats` : ''}
+                        </span>
+                      </button>
+                    ))}
+                    {filteredProps.length === 0 && (
+                      <p className="col-span-2 py-6 text-center text-[11px] text-slate-400">
+                        {propCatalog.length === 0 ? 'Loading catalog…' : 'No matching objects.'}
+                      </p>
+                    )}
+                  </div>
+                </TabsContent>
+
+                <TabsContent value="basic">
+                  <div className="grid grid-cols-2 gap-2">
+                    {PALETTE.map((item) => (
+                      <button
+                        key={item.label}
+                        type="button"
+                        onClick={() => addObject(item)}
+                        className="flex flex-col items-center gap-1 rounded-lg border border-slate-200 bg-white p-2 text-[11px] text-slate-600 transition-colors hover:border-orange-400 hover:text-orange-700"
+                      >
+                        <KindGlyph icon={item.icon} className="h-5 w-5" />
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                </TabsContent>
+              </Tabs>
 
               <div className="mt-4 border-t pt-3">
                 <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Zones</p>
@@ -716,6 +884,18 @@ export default function FloorBuilder() {
           {/* Canvas */}
           <Card className="overflow-hidden">
             <div className="relative h-[62vh] min-h-[420px] w-full bg-slate-900">
+              {!activeFloorId && (
+                <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-slate-900/75 p-6 text-center backdrop-blur-sm">
+                  <LayoutGrid className="mb-3 h-10 w-10 text-orange-400" />
+                  <p className="text-sm font-semibold text-white">No operational floor created yet</p>
+                  <p className="mt-1 max-w-xs text-xs text-slate-300">
+                    Create your Ground Floor to place any of the {propCatalog.length || 241} 3D objects, assign QR tables, and save layouts.
+                  </p>
+                  <Button size="sm" className="mt-4 gap-1 bg-orange-500 hover:bg-orange-600" onClick={createFloor}>
+                    <Plus className="h-4 w-4" /> Create Ground Floor
+                  </Button>
+                </div>
+              )}
               {is2D ? (
                 <Floor2DMap
                   objects={objects}
@@ -730,7 +910,7 @@ export default function FloorBuilder() {
                   onSelect={handleSelect}
                   onBeginDrag={beginDrag}
                   onDragMove={moveObject}
-                  onDragEnd={() => setDraggingId(null)}
+                  onEndDrag={() => setDraggingId(null)}
                   onMissed={() => {
                     setSelectedId(null);
                     setMarkedIds([]);
@@ -739,6 +919,7 @@ export default function FloorBuilder() {
               ) : (
                 <FloorCanvas
                   objects={objects}
+                  propCatalogById={propCatalogById}
                   lighting={lighting}
                   backgroundColor={background}
                   gridSize={gridSize}
