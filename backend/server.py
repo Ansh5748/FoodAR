@@ -46,6 +46,11 @@ db_name = os.environ['DB_NAME']
 client: AsyncIOMotorClient = None
 db = None
 
+# --- DishLook v2 (additive): modular core + routers. No existing behavior changed. ---
+from core import db as core_db
+from core.indexes import create_v2_indexes
+from routers.ws import router as ws_router
+
 # Security
 security = HTTPBearer()
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
@@ -81,18 +86,31 @@ async def lifespan(app: FastAPI):
     )
     db = client[db_name]
     app.state.db = db
+    core_db.set_db(db)  # DishLook v2: share the live connection with core/ and routers/
     
     # Run startup tasks
     await create_indexes()
+    await create_v2_indexes(db)  # DishLook v2 collections (floors, tables, bookings, orders, ...)
     await sync_restaurant_master_qrs()
     await seed_food_library()
     await ensure_super_admin()
     
     logger.info("MongoDB client connected and database initialized")
-    
+
+    # DishLook v2: in-process maintenance sweeper (expired holds, no-show release).
+    import asyncio as _asyncio
+    from services.escalation_service import maintenance_loop as _maintenance_loop
+    _maintenance_stop = _asyncio.Event()
+    _maintenance_task = _asyncio.create_task(_maintenance_loop(_maintenance_stop))
+
     yield
-    
+
     # Shutdown logic
+    _maintenance_stop.set()
+    try:
+        await _asyncio.wait_for(_maintenance_task, timeout=5)
+    except Exception:
+        _maintenance_task.cancel()
     client.close()
     logger.info("MongoDB client connection closed")
 
@@ -1879,3 +1897,39 @@ app.add_middleware(
 # Include routers after ALL routes are defined
 app.include_router(api_router)
 app.include_router(admin_router)
+
+# --- DishLook v2 routers (additive): realtime WebSocket + upcoming modular routers ---
+app.include_router(ws_router)
+
+# --- DishLook v2 Phase 2 (additive): 3D floor builder, tables, bookings -----------
+from routers.floors import router as floors_router
+from routers.tables import router as tables_router
+from routers.bookings import router as bookings_router
+
+app.include_router(floors_router)
+app.include_router(tables_router)
+app.include_router(bookings_router)
+
+# --- DishLook v2 Phase 3 (additive): table QR ordering, waiter calls, billing,
+#     KDS/counter POS, employees & granular RBAC, menu stock -----------------------
+from routers.orders import router as orders_router
+from routers.service_calls import router as service_calls_router
+from routers.bills import router as bills_router
+from routers.employees import router as employees_router
+from routers.menu_stock import router as menu_stock_router
+
+app.include_router(orders_router)
+app.include_router(service_calls_router)
+app.include_router(bills_router)
+app.include_router(employees_router)
+app.include_router(menu_stock_router)
+
+# --- DishLook v2 Phase 4 (additive): 2-slot 3D scene manager + parametric
+#     templates/props, reports (Z-report/analytics/exports) ------------------------
+from routers.scenes import router as scenes_router
+from routers.reports import router as reports_router
+from routers.hospitality import router as hospitality_router
+
+app.include_router(scenes_router)
+app.include_router(reports_router)
+app.include_router(hospitality_router)

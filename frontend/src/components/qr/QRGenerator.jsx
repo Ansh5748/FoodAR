@@ -19,7 +19,8 @@ import {
   UtensilsCrossed,
   Smartphone,
   Printer,
-  FileImage
+  FileImage,
+  Loader2
 } from 'lucide-react';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
@@ -35,6 +36,11 @@ const getCurrencySymbol = (currency) => {
   return symbols[currency] || "₹";
 };
 
+const escapeHtml = (value) =>
+  String(value ?? '').replace(/[&<>"']/g, (c) => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+  ));
+
 export default function QRGenerator() {
   const { restaurantId } = useParams();
   const navigate = useNavigate();
@@ -46,6 +52,7 @@ export default function QRGenerator() {
   const [loading, setLoading] = useState(true);
   const [selectedItem, setSelectedItem] = useState('');
   const [downloadFormat, setDownloadFormat] = useState('png');
+  const [batchPrinting, setBatchPrinting] = useState(false);
   const canvasRef = useRef(null);
 
   useEffect(() => {
@@ -223,6 +230,87 @@ export default function QRGenerator() {
     printWindow.close();
   };
 
+  const printTableQrSheet = async () => {
+    try {
+      setBatchPrinting(true);
+      const res = await axios.get(`${API}/v2/restaurants/${restaurantId}/tables/qr-sheet`);
+      const data = res.data || {};
+      const tables = Array.isArray(data.tables) ? data.tables : [];
+
+      if (!data.generated_count || tables.length === 0) {
+        toast.error('No tables found — add tables first to print tent cards.');
+        return;
+      }
+
+      const restaurantName = data.restaurant_name || restaurant?.name || 'Restaurant';
+      const cardsHtml = tables.map((t) => `
+        <div class="card">
+          <div class="card-top">
+            <div class="restaurant">${escapeHtml(restaurantName)}</div>
+            <div class="label">${escapeHtml(t.label)}</div>
+            ${t.zone ? `<div class="zone">${escapeHtml(t.zone)}</div>` : ''}
+          </div>
+          <img src="${escapeHtml(t.qr_image)}" alt="QR" />
+          <div class="note">Scan to view our AR menu &amp; order</div>
+          <div class="url">${escapeHtml(t.url)}</div>
+        </div>`).join('');
+
+      const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Table QR Tent Cards - ${escapeHtml(restaurantName)}</title>
+  <style>
+    @page { size: A4; margin: 10mm; }
+    * { box-sizing: border-box; }
+    body { font-family: Arial, Helvetica, sans-serif; color: #111; margin: 0; }
+    .sheet { display: grid; grid-template-columns: 1fr 1fr; gap: 8mm; }
+    .card {
+      border: 2px dashed #444;
+      border-radius: 10px;
+      padding: 8mm;
+      height: 128mm;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      text-align: center;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    .card-top { width: 100%; }
+    .restaurant { font-size: 14px; font-weight: 600; color: #555; text-transform: uppercase; letter-spacing: 1px; }
+    .label { font-size: 34px; font-weight: 700; margin: 4px 0; }
+    .zone { font-size: 14px; color: #666; }
+    .card img { width: 60mm; height: 60mm; object-fit: contain; }
+    .note { font-size: 15px; font-weight: 600; }
+    .url { font-size: 9px; color: #777; word-break: break-all; }
+    @media print {
+      .card { break-inside: avoid; page-break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <div class="sheet">${cardsHtml}</div>
+</body>
+</html>`;
+
+      const w = window.open('', '_blank', 'width=900,height=650');
+      if (!w) {
+        toast.error('Please allow pop-ups to print the QR sheet');
+        return;
+      }
+      w.document.write(html);
+      w.document.close();
+      w.focus();
+      w.print();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Could not generate the QR sheet');
+    } finally {
+      setBatchPrinting(false);
+    }
+  };
+
   if (loading) {
     return (
       <div className="min-h-screen bg-gradient-to-br from-orange-50 via-amber-50 to-yellow-50 dark:from-background dark:via-background dark:to-muted flex items-center justify-center">
@@ -260,6 +348,16 @@ export default function QRGenerator() {
                 <p className="text-gray-600 dark:text-muted-foreground">{restaurant?.name}</p>
               </div>
             </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={printTableQrSheet}
+              disabled={batchPrinting}
+              className="self-start border-orange-200 dark:border-border text-orange-700 dark:text-orange-400 hover:bg-orange-50 dark:hover:bg-orange-950/20"
+            >
+              {batchPrinting ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Printer className="w-4 h-4 mr-2" />}
+              Batch Table QR / Tent Cards (PDF)
+            </Button>
           </div>
         </div>
       </div>

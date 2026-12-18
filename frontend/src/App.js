@@ -15,17 +15,39 @@ import FoodItemManager from './components/food/FoodItemManager';
 import ARViewer from './components/ar/ARViewer';
 import QRGenerator from './components/qr/QRGenerator';
 import Analytics from './components/analytics/Analytics';
+import FloorBuilder from './components/floor3d/FloorBuilder';
+import BookingsManager from './components/booking/BookingsManager';
+import BookingFlow from './components/booking/BookingFlow';
+import BookingManage from './components/booking/BookingManage';
 import FoodLibrary from './components/library/FoodLibrary';
 import SuperAdminDashboard from './components/admin/SuperAdminDashboard';
 import AdminDashboard from './components/admin/AdminDashboard';
 import CustomerFeedback from './components/feedback/CustomerFeedback';
 import Settings from './components/settings/Settings';
 import Profile from './components/settings/Profile';
+import TableOrder from './components/table/TableOrder';
+import KDSBoard from './components/kds/KDSBoard';
+import CounterPOS from './components/pos/CounterPOS';
+import EmployeesManager from './components/employees/EmployeesManager';
+import StaffLogin from './components/staff/StaffLogin';
+import StaffAcceptInvite from './components/staff/StaffAcceptInvite';
+import SceneStudio from './components/scene3d/SceneStudio';
+import GuestWalkthrough from './components/scene3d/GuestWalkthrough';
+import ServiceAlerts from './components/service/ServiceAlerts';
+import GuestsCRM from './components/guests/GuestsCRM';
 import { Toaster } from './components/ui/sonner';
 import BrandingBadge from './components/ui/BrandingBadge';
+import { getAuthToken } from './lib/auth';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 const API = `${BACKEND_URL}/api`;
+
+// DishLook v2: staff pages accept either an owner/admin account token or a
+// scoped restaurant-employee token, so guard on the presence of any token.
+const StaffRoute = ({ children }) => {
+  const token = getAuthToken();
+  return token ? children : <Navigate to="/staff/login" />;
+};
 
 // Auth context
 const AuthContext = React.createContext();
@@ -172,6 +194,12 @@ function App() {
             <Route path="/reset-password" element={<ResetPassword />} />
             <Route path="/ar/:foodItemId" element={<ARViewer />} />
             <Route path="/menu/:restaurantId" element={<RestaurantMenu />} />
+            <Route path="/book/:restaurantId" element={<BookingFlow />} />
+            <Route path="/venue/:restaurantId" element={<GuestWalkthrough />} />
+            <Route path="/booking/manage" element={<BookingManage />} />
+            <Route path="/table/:tableId" element={<TableOrder />} />
+            <Route path="/staff/login" element={<StaffLogin />} />
+            <Route path="/staff/accept" element={<StaffAcceptInvite />} />
             
             {/* Protected routes */}
             <Route path="/dashboard" element={
@@ -195,6 +223,15 @@ function App() {
             <Route path="/restaurant/:restaurantId/analytics" element={
               user ? <Analytics /> : <Navigate to="/login" />
             } />
+            <Route path="/restaurant/:restaurantId/floor" element={
+              user ? <FloorBuilder /> : <Navigate to="/login" />
+            } />
+            <Route path="/restaurant/:restaurantId/bookings" element={
+              user ? <BookingsManager /> : <Navigate to="/login" />
+            } />
+            <Route path="/restaurant/:restaurantId/scene-studio" element={
+              user ? <SceneStudio /> : <Navigate to="/login" />
+            } />
             <Route path="/food-library" element={
               user ? <FoodLibrary /> : <Navigate to="/login" />
             } />
@@ -209,6 +246,23 @@ function App() {
             } />
             <Route path="/profile" element={
               user ? <Profile /> : <Navigate to="/login" />
+            } />
+
+            {/* DishLook v2 Phase 3: staff operations (owner account or staff token) */}
+            <Route path="/restaurant/:restaurantId/kds" element={
+              <StaffRoute><KDSBoard /></StaffRoute>
+            } />
+            <Route path="/restaurant/:restaurantId/pos" element={
+              <StaffRoute><CounterPOS /></StaffRoute>
+            } />
+            <Route path="/restaurant/:restaurantId/employees" element={
+              <StaffRoute><EmployeesManager /></StaffRoute>
+            } />
+            <Route path="/restaurant/:restaurantId/service-alerts" element={
+              <StaffRoute><ServiceAlerts /></StaffRoute>
+            } />
+            <Route path="/restaurant/:restaurantId/guests" element={
+              <StaffRoute><GuestsCRM /></StaffRoute>
             } />
 
             {/* Default route */}

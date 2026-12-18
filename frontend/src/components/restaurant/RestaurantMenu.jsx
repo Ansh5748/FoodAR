@@ -14,7 +14,8 @@ import {
   Eye,
   MessageSquare,
   ArrowRight,
-  BookOpen
+  BookOpen,
+  Building2
 } from 'lucide-react';
 import { Button } from '../ui/button';
 import { Card, CardContent } from '../ui/card';
@@ -254,6 +255,21 @@ export default function RestaurantMenu() {
             <span className="flex items-center"><MapPin className="w-4 h-4 mr-1.5 text-orange-400" /> {restaurant.address || 'Signature Location'}</span>
             <div className="w-1.5 h-1.5 rounded-full bg-orange-400" />
             <span className="flex items-center"><Phone className="w-4 h-4 mr-1.5 text-orange-400" /> {restaurant.phone || 'Private Line'}</span>
+          </div>
+          <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
+            <Link to={`/book/${restaurantId}`}>
+              <Button className="bg-orange-600 hover:bg-orange-700 text-white rounded-full px-8 h-12 font-serif shadow-lg shadow-orange-900/20">
+                Book a Table <ArrowRight className="ml-2 w-4 h-4" />
+              </Button>
+            </Link>
+            <Link to={`/venue/${restaurantId}`}>
+              <Button
+                variant="outline"
+                className="bg-white/10 hover:bg-white/20 text-white border-white/40 backdrop-blur-md rounded-full px-8 h-12 font-serif shadow-lg shadow-orange-900/10"
+              >
+                <Building2 className="mr-2 w-4 h-4" /> 3D Venue &amp; Booking
+              </Button>
+            </Link>
           </div>
         </div>
       </div>
