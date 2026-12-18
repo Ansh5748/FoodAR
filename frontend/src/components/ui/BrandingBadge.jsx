@@ -4,8 +4,11 @@ import { useLocation } from 'react-router-dom';
 const BrandingBadge = () => {
   const location = useLocation();
   
-  // Hide on menu and AR pages
-  const isHidden = location.pathname.includes('/menu/') || location.pathname.includes('/ar/');
+  // Hide on menu, AR, and 3D venue pages
+  const isHidden =
+    location.pathname.includes('/menu/') ||
+    location.pathname.includes('/ar/') ||
+    location.pathname.includes('/venue/');
   
   if (isHidden) return null;
 

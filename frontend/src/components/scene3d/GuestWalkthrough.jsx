@@ -19,6 +19,7 @@ import {
   Layers,
   Loader2,
   MessageCircle,
+  MessageSquare,
   PlusCircle,
   Receipt,
   Share2,
@@ -34,6 +35,8 @@ import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
 import { Switch } from '../ui/switch';
+import { Dialog, DialogContent, DialogTrigger } from '../ui/dialog';
+import CustomerFeedback from '../feedback/CustomerFeedback';
 import SceneRenderer from './SceneRenderer';
 import {
   ACCESSIBILITY_FILTERS,
@@ -225,6 +228,7 @@ export default function GuestWalkthrough() {
   const [bill, setBill] = useState(null);
   const [showMenuAdd, setShowMenuAdd] = useState(false);
   const [showWaiterChips, setShowWaiterChips] = useState(false);
+  const [showFeedbackDialog, setShowFeedbackDialog] = useState(false);
 
   const walkRef = useRef(null);
   const keysRef = useRef({});
@@ -1018,8 +1022,8 @@ export default function GuestWalkthrough() {
 
       {/* STAGE 3: IN-WORLD RECEPTIONIST DIALOGUE & BOOKING HUD */}
       {stage === 'reception' && (
-        <div className="pointer-events-none fixed bottom-3 left-3 right-3 z-20 flex justify-center sm:bottom-5 sm:left-auto sm:right-5 sm:w-[400px] sm:justify-end">
-          <div className="pointer-events-auto max-h-[76vh] w-full overflow-y-auto rounded-3xl border border-white/15 bg-slate-950/78 p-4 shadow-2xl backdrop-blur-xl">
+        <div className="pointer-events-none fixed bottom-3 left-3 right-3 z-20 flex justify-center sm:bottom-24 sm:left-auto sm:right-5 sm:w-[400px] sm:justify-end">
+          <div className="pointer-events-auto max-h-[68vh] w-full overflow-y-auto rounded-3xl border border-white/15 bg-slate-950/78 p-4 shadow-2xl backdrop-blur-xl sm:max-h-[76vh]">
             {/* Dialogue Header */}
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-2.5">
@@ -1368,9 +1372,13 @@ export default function GuestWalkthrough() {
         </div>
       )}
 
-      {/* COMPACT MOBILE D-PAD / JOYSTICK (touch / small screens) */}
-      {stage !== 'outside' && (
-        <div className="pointer-events-auto fixed bottom-24 left-3 z-10 grid grid-cols-3 gap-1 rounded-2xl border border-white/10 bg-slate-950/55 p-1.5 backdrop-blur sm:hidden">
+      {/* COMPACT MOBILE D-PAD / JOYSTICK (hidden while booking form or menu overlay is open so nothing overlaps) */}
+      {stage !== 'outside' && !showMenuAdd && (stage !== 'reception' || hudCollapsed) && (
+        <div
+          className={`pointer-events-auto fixed left-3 z-10 grid grid-cols-3 gap-1 rounded-2xl border border-white/10 bg-slate-950/60 p-1.5 backdrop-blur sm:hidden ${
+            stage === 'booked' ? 'bottom-36' : 'bottom-24'
+          }`}
+        >
           <div />
           <button type="button" onClick={() => nudgeAvatar(0, -1.2)} className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-white active:bg-amber-500">
             <ArrowUp className="h-4 w-4" />
@@ -1403,6 +1411,35 @@ export default function GuestWalkthrough() {
           onSubmit={placeOrder}
           onClose={() => setShowMenuAdd(false)}
         />
+      )}
+
+      {/* Floating Feedback Button — always visible on desktop; on mobile shown only AFTER booking (above the dock) so it never overlaps the booking ticket */}
+      {!showMenuAdd && (
+        <div
+          className={`fixed z-30 sm:bottom-5 sm:right-5 sm:block ${
+            stage === 'booked' ? 'bottom-36 right-3 block' : 'hidden'
+          }`}
+        >
+          <Dialog open={showFeedbackDialog} onOpenChange={setShowFeedbackDialog}>
+            <DialogTrigger asChild>
+              <Button
+                aria-label="Send feedback"
+                title="Share feedback"
+                className="group h-12 w-12 rounded-full bg-orange-600 p-0 text-white shadow-2xl shadow-orange-500/40 transition-all hover:scale-110 hover:bg-orange-700 sm:h-16 sm:w-16"
+              >
+                <MessageSquare className="h-5 w-5 transition-transform group-hover:rotate-12 sm:h-6 sm:w-6" />
+              </Button>
+            </DialogTrigger>
+            <DialogContent className="max-w-md overflow-hidden rounded-[32px] border-none bg-white p-0">
+              <CustomerFeedback
+                restaurantId={restaurantId}
+                source="venue"
+                formOnly={true}
+                onSuccess={() => setShowFeedbackDialog(false)}
+              />
+            </DialogContent>
+          </Dialog>
+        </div>
       )}
     </div>
   );
