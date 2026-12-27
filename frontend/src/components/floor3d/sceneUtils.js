@@ -42,7 +42,8 @@ export function chairTransformsForObject(obj) {
       const lx = -width / 2 + ((idx + 0.5) / perSide) * width;
       const lz = side * (depth / 2 + 0.32);
       const { x, z } = rotateY(lx, lz, ry);
-      out.push({ x: px + x, z: pz + z, ry: ry + (side > 0 ? 0 : Math.PI) });
+      // Local +Z faces inward toward table
+      out.push({ x: px + x, z: pz + z, ry: ry + (side > 0 ? Math.PI : 0) });
     }
     return out;
   }
@@ -54,7 +55,8 @@ export function chairTransformsForObject(obj) {
     const lx = Math.cos(a) * radius;
     const lz = Math.sin(a) * radius;
     const { x, z } = rotateY(lx, lz, ry);
-    out.push({ x: px + x, z: pz + z, ry: -a + ry });
+    // Local +Z points inward toward table center
+    out.push({ x: px + x, z: pz + z, ry: -a - Math.PI / 2 + ry });
   }
   return out;
 }

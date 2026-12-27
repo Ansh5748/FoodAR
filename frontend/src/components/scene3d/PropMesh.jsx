@@ -1,6 +1,12 @@
 import React, { useMemo, useRef, useEffect } from 'react';
-import { Object3D, Matrix4 } from 'three';
+import { Object3D, Matrix4, Vector2 } from 'three';
 import { partGeometryArgs, matrixFrom, profileGeometry } from './sceneUtils';
+import {
+  getPbrMaps,
+  inferPbrKind,
+  normalScaleForKind,
+  pbrRepeatForPart,
+} from './pbrTextures';
 
 // Renders a single primitive part's geometry element (no material).
 // Plain primitives are declared as r3f JSX; the richer `lathe`/`extrude`
@@ -33,22 +39,85 @@ export function PartGeometry({ part }) {
   }
 }
 
-export function PartMaterial({ part }) {
+function emissiveBoostFor(part, propId = '') {
+  if (!part?.emissive) return 0;
+  const id = String(propId || '').toLowerCase();
+  if (/onyx|pool|dance_floor/.test(id) && (part.size?.[0] || 0) > 1.5) return 1.25;
+  if (/neon|bulb|candle|lantern|pendant|chandelier|string_light|champagne|led|welcome|sign/.test(id)) {
+    return 2.15;
+  }
+  return (part.rough ?? 0.5) <= 0.3 ? 1.95 : 1.45;
+}
+
+export function PartMaterial({ part, propId = '', enablePbr = true }) {
+  const opacity = part.opacity ?? 1;
+  const isGlass = opacity < 0.88;
+  const rough = part.rough ?? 0.7;
+  const metal = part.metal ?? 0.05;
+  const emissiveStrength = emissiveBoostFor(part, propId);
+
+  const pbrKind = useMemo(
+    () => (enablePbr ? inferPbrKind(part, propId) : null),
+    [enablePbr, part, propId],
+  );
+  const repeat = useMemo(() => pbrRepeatForPart(part), [part]);
+  const maps = useMemo(
+    () => (pbrKind ? getPbrMaps(pbrKind, repeat) : null),
+    [pbrKind, repeat],
+  );
+  const normalScale = useMemo(() => {
+    if (!pbrKind) return undefined;
+    const [nx, ny] = normalScaleForKind(pbrKind);
+    return new Vector2(nx, ny);
+  }, [pbrKind]);
+
+  if (isGlass) {
+    return (
+      <meshPhysicalMaterial
+        color={part.color || '#bcd7e6'}
+        roughness={Math.min(rough, 0.14)}
+        metalness={metal}
+        transparent
+        opacity={opacity}
+        depthWrite={opacity > 0.65}
+        clearcoat={0.9}
+        clearcoatRoughness={0.08}
+        ior={1.5}
+        reflectivity={0.9}
+        envMapIntensity={1.6}
+        emissive={part.emissive || '#000000'}
+        emissiveIntensity={emissiveStrength}
+        toneMapped={!part.emissive}
+      />
+    );
+  }
+
   return (
     <meshStandardMaterial
       color={part.color || '#9aa1ab'}
-      roughness={part.rough ?? 0.7}
-      metalness={part.metal ?? 0.05}
-      transparent={(part.opacity ?? 1) < 1}
-      opacity={part.opacity ?? 1}
+      map={maps?.map || null}
+      normalMap={maps?.normalMap || null}
+      normalScale={normalScale}
+      roughnessMap={maps?.roughnessMap || null}
+      roughness={rough}
+      metalness={metal}
+      envMapIntensity={metal >= 0.45 ? 1.4 : 0.95}
       emissive={part.emissive || '#000000'}
-      emissiveIntensity={part.emissive ? 0.9 : 0}
+      emissiveIntensity={emissiveStrength}
+      toneMapped={!part.emissive}
     />
   );
 }
 
 // A single, non-instanced prop (used for NPCs and one-off hero props).
-export function PropMesh({ recipe, position = [0, 0, 0], rotation = [0, 0, 0], scale = 1, onPointerDown }) {
+export function PropMesh({
+  recipe,
+  position = [0, 0, 0],
+  rotation = [0, 0, 0],
+  scale = 1,
+  enablePbr = true,
+  onPointerDown,
+}) {
   if (!recipe || !recipe.parts) return null;
   return (
     <group
@@ -62,11 +131,11 @@ export function PropMesh({ recipe, position = [0, 0, 0], rotation = [0, 0, 0], s
           key={i}
           position={part.pos || [0, 0, 0]}
           rotation={part.rot || [0, 0, 0]}
-          castShadow
+          castShadow={(part.opacity ?? 1) >= 0.7}
           receiveShadow
         >
           <PartGeometry part={part} />
-          <PartMaterial part={part} />
+          <PartMaterial part={part} propId={recipe.id} enablePbr={enablePbr} />
         </mesh>
       ))}
     </group>
@@ -74,11 +143,13 @@ export function PropMesh({ recipe, position = [0, 0, 0], rotation = [0, 0, 0], s
 }
 
 // Instanced version: one InstancedMesh *per part* shared across every instance
-// of the same prop id. This collapses hundreds of props into a handful of draw
-// calls while keeping shared materials (web-game smoothness requirement).
-export function InstancedPropGroup({ recipe, transforms }) {
+// of the same prop id. Collapses hundreds of props into minimal draw calls while
+// preserving per-material PBR textures and HDR emissives.
+export function InstancedPropGroup({ recipe, transforms, enablePbr = true }) {
   const refs = useRef([]);
   const dummy = useMemo(() => new Object3D(), []);
+  const scratch = useMemo(() => new Matrix4(), []);
+
   const localMatrices = useMemo(
     () =>
       (recipe?.parts || []).map((part) =>
@@ -98,9 +169,10 @@ export function InstancedPropGroup({ recipe, transforms }) {
     refs.current.forEach((mesh, partIdx) => {
       if (!mesh) return;
       const local = localMatrices[partIdx];
+      if (!local) return;
       instanceMatrices.forEach((inst, i) => {
-        const m = new Matrix4().multiplyMatrices(inst, local);
-        dummy.matrix.copy(m);
+        scratch.multiplyMatrices(inst, local);
+        dummy.matrix.copy(scratch);
         dummy.matrix.decompose(dummy.position, dummy.quaternion, dummy.scale);
         dummy.updateMatrix();
         mesh.setMatrixAt(i, dummy.matrix);
@@ -108,7 +180,7 @@ export function InstancedPropGroup({ recipe, transforms }) {
       mesh.instanceMatrix.needsUpdate = true;
       mesh.computeBoundingSphere?.();
     });
-  }, [localMatrices, instanceMatrices, dummy]);
+  }, [localMatrices, instanceMatrices, dummy, scratch]);
 
   if (!recipe || !transforms.length) return null;
 
@@ -116,17 +188,17 @@ export function InstancedPropGroup({ recipe, transforms }) {
     <group>
       {recipe.parts.map((part, i) => (
         <instancedMesh
-          key={i}
+          key={`${i}_${transforms.length}`}
           ref={(el) => {
             refs.current[i] = el;
           }}
           args={[undefined, undefined, transforms.length]}
-          castShadow
+          castShadow={(part.opacity ?? 1) >= 0.7}
           receiveShadow
-          frustumCulled
+          frustumCulled={false}
         >
           <PartGeometry part={part} />
-          <PartMaterial part={part} />
+          <PartMaterial part={part} propId={recipe.id} enablePbr={enablePbr} />
         </instancedMesh>
       ))}
     </group>

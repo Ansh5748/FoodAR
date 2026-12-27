@@ -23,6 +23,7 @@ import {
   PlusCircle,
   Receipt,
   Share2,
+  SlidersHorizontal,
   Sparkles,
   Users,
   UtensilsCrossed,
@@ -40,6 +41,7 @@ import CustomerFeedback from '../feedback/CustomerFeedback';
 import SceneRenderer from './SceneRenderer';
 import {
   ACCESSIBILITY_FILTERS,
+  DEFAULT_GRAPHICS_SETTINGS,
   LIGHTING_OPTIONS,
   LIGHTING_PRESETS,
   OCCASION_TAGS,
@@ -207,6 +209,8 @@ export default function GuestWalkthrough() {
   const [previewView, setPreviewView] = useState(null);
   const [avatar, setAvatar] = useState(null);
   const [lighting, setLighting] = useState(null);
+  const [graphics, setGraphics] = useState(DEFAULT_GRAPHICS_SETTINGS);
+  const [showGraphics, setShowGraphics] = useState(false);
   const [ambientOn, setAmbientOn] = useState(false);
 
   const [guestName, setGuestName] = useState('');
@@ -690,13 +694,25 @@ export default function GuestWalkthrough() {
         ambientOn,
       );
 
-      // Walk the avatar smoothly to the booked table and seat them!
+      // Walk the avatar smoothly (using staircases when going upstairs) and seat them!
       const st = sceneTables.find((t) => t.id === selectedSceneId);
       if (st) {
         const y = st.position?.y || 0;
+        const targetLvl = st.floor_level ?? 0;
+        const curLvl = Math.round((avatarRef.current?.y || 0) / (scene?.floor_height || 4.0));
+        const route = [];
+        if (targetLvl > curLvl && Array.isArray(scene?.stairs)) {
+          for (let l = curLvl; l < targetLvl; l += 1) {
+            const stair = scene.stairs.find((s) => s.from_level === l && s.to_level === l + 1);
+            if (stair?.waypoints?.length) {
+              route.push(...stair.waypoints.map((wp) => ({ x: wp.x, y: wp.y, z: wp.z })));
+            }
+          }
+        }
+        route.push({ x: st.position.x + 0.85, y, z: st.position.z + 0.85 });
         if (st.floor_level != null && st.floor_level > 0) setActiveFloor(st.floor_level);
         animatePath(
-          [{ x: st.position.x + 0.85, y, z: st.position.z + 0.85 }],
+          route,
           () => {
             setPreviewView({
               position: [st.position.x + 3.2, y + 3.6, st.position.z + 4.2],
@@ -853,6 +869,7 @@ export default function GuestWalkthrough() {
       <SceneRenderer
         scene={viewScene}
         lightingOverride={lighting}
+        graphicsSettings={graphics}
         statusById={statusById}
         highlightTableId={selectedSceneId}
         markerTableIds={markerTableIds}
@@ -941,6 +958,45 @@ export default function GuestWalkthrough() {
           >
             <Compass className="h-4 w-4" />
           </button>
+
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setShowGraphics((v) => !v)}
+              className={`rounded-lg p-1.5 transition ${
+                showGraphics ? 'bg-amber-500/20 text-amber-300' : 'text-slate-300 hover:bg-white/10 hover:text-white'
+              }`}
+              title="3D Realism & Graphics Settings"
+            >
+              <SlidersHorizontal className="h-4 w-4" />
+            </button>
+            {showGraphics && (
+              <div className="absolute right-0 top-10 z-30 w-56 rounded-2xl border border-white/15 bg-slate-950/92 p-3 text-xs text-slate-200 shadow-2xl backdrop-blur-xl">
+                <p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-amber-300">
+                  Realism Engine
+                </p>
+                {[
+                  ['pbrTextures', 'PBR Textures'],
+                  ['instancing', 'Procedural Instancing'],
+                  ['reflections', 'Planar Reflections'],
+                  ['bloom', 'Emissive Bloom'],
+                  ['volumetrics', 'Volumetric Light'],
+                  ['colorGrading', 'Color Grading'],
+                  ['particles', 'Atmosphere Particles'],
+                ].map(([key, label]) => (
+                  <label key={key} className="flex cursor-pointer items-center justify-between py-1">
+                    <span className="text-[11px] text-slate-200">{label}</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(graphics[key])}
+                      onChange={(e) => setGraphics((g) => ({ ...g, [key]: e.target.checked }))}
+                      className="accent-amber-500"
+                    />
+                  </label>
+                ))}
+              </div>
+            )}
+          </div>
 
           <button
             type="button"

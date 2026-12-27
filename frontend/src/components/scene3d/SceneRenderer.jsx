@@ -8,40 +8,53 @@ import {
   Lightformer,
   ContactShadows,
   AdaptiveDpr,
+  MeshReflectorMaterial,
 } from '@react-three/drei';
 import {
   Color,
   ExtrudeGeometry,
-  Matrix4,
   Object3D,
   Path,
-  Quaternion,
   ShaderMaterial,
   Shape,
+  ShapeGeometry,
+  Vector2,
   Vector3,
   BackSide,
-  Euler,
+  PCFSoftShadowMap,
 } from 'three';
 
 import { PropMesh, InstancedPropGroup } from './PropMesh';
 import {
+  DEFAULT_GRAPHICS_SETTINGS,
   LIGHTING_PRESETS,
+  SCENE_ATMOSPHERE,
   SCENE_TABLE_STATUS,
   drawScene2D,
   hasWebGL,
 } from './sceneUtils';
 import { registerCompressedLoaders } from './assetLoader';
+import { getPbrMaps, normalScaleForKind } from './pbrTextures';
+import {
+  AtmosphericParticles,
+  InstancedEnvironmentDetails,
+  InstancedTableware,
+  seatPlacesForTable,
+} from './ProceduralInstances';
+import VolumetricLights from './VolumetricLights';
+import PostEffects from './PostEffects';
 
 // Shared sculpted chair recipe (replaces plain boxy chairs around tables).
+// Note: backrest sits at local -Z, so local +Z faces forward toward the table.
 const CHAIR_RECIPE = {
-  id: 'chair_inline',
+  id: 'chair_inline_upholstery',
   parts: [
-    { shape: 'extrude', size: [0.46, 0.07, 0.44], pos: [0, 0.46, 0], color: '#e6ddd0', rough: 0.72, metal: 0.05, opacity: 1 },
-    { shape: 'extrude', size: [0.46, 0.42, 0.07], pos: [0, 0.72, -0.19], color: '#2b313c', rough: 0.65, metal: 0.1, opacity: 1 },
-    { shape: 'cylinder', size: [0.018, 0.014, 0.45], pos: [0.18, 0.22, 0.18], color: '#c9a227', rough: 0.3, metal: 0.85, opacity: 1 },
-    { shape: 'cylinder', size: [0.018, 0.014, 0.45], pos: [-0.18, 0.22, 0.18], color: '#c9a227', rough: 0.3, metal: 0.85, opacity: 1 },
-    { shape: 'cylinder', size: [0.018, 0.014, 0.45], pos: [0.18, 0.22, -0.18], color: '#c9a227', rough: 0.3, metal: 0.85, opacity: 1 },
-    { shape: 'cylinder', size: [0.018, 0.014, 0.45], pos: [-0.18, 0.22, -0.18], color: '#c9a227', rough: 0.3, metal: 0.85, opacity: 1 },
+    { shape: 'extrude', size: [0.46, 0.07, 0.44], pos: [0, 0.46, 0], color: '#e6ddd0', rough: 0.78, metal: 0.04, opacity: 1 },
+    { shape: 'extrude', size: [0.46, 0.42, 0.07], pos: [0, 0.72, -0.19], color: '#2b313c', rough: 0.75, metal: 0.06, opacity: 1 },
+    { shape: 'cylinder', size: [0.018, 0.014, 0.45], pos: [0.18, 0.22, 0.18], color: '#c9a227', rough: 0.28, metal: 0.88, opacity: 1 },
+    { shape: 'cylinder', size: [0.018, 0.014, 0.45], pos: [-0.18, 0.22, 0.18], color: '#c9a227', rough: 0.28, metal: 0.88, opacity: 1 },
+    { shape: 'cylinder', size: [0.018, 0.014, 0.45], pos: [0.18, 0.22, -0.18], color: '#c9a227', rough: 0.28, metal: 0.88, opacity: 1 },
+    { shape: 'cylinder', size: [0.018, 0.014, 0.45], pos: [-0.18, 0.22, -0.18], color: '#c9a227', rough: 0.28, metal: 0.88, opacity: 1 },
   ],
 };
 
@@ -64,45 +77,111 @@ const MARKER_RECIPE = {
   },
   flower: {
     parts: [
-      { shape: 'cylinder', size: [0.06, 0.05, 0.3], pos: [0, 0.9, 0], color: '#c9a227', rough: 0.4, metal: 0.6, opacity: 1 },
+      { shape: 'cylinder', size: [0.06, 0.05, 0.3], pos: [0, 0.9, 0], color: '#c9a227', rough: 0.3, metal: 0.75, opacity: 1 },
       { shape: 'sphere', size: [0.12, 0.12, 0.12], pos: [0, 1.1, 0], color: '#e56b8a', rough: 0.7, metal: 0, opacity: 1 },
     ],
   },
   cake: {
     parts: [
       { shape: 'cylinder', size: [0.14, 0.14, 0.12], pos: [0, 0.82, 0], color: '#f6c9d6', rough: 0.7, metal: 0, opacity: 1 },
-      { shape: 'cylinder', size: [0.02, 0.02, 0.14], pos: [0, 0.94, 0], color: '#22d3ee', rough: 0.4, metal: 0, opacity: 1, emissive: '#22d3ee' },
+      { shape: 'cylinder', size: [0.02, 0.02, 0.14], pos: [0, 0.94, 0], color: '#22d3ee', rough: 0.25, metal: 0, opacity: 1, emissive: '#22d3ee' },
     ],
   },
 };
 
-// ---- Procedural Twilight / Golden-Hour Sky Dome --------------------------------
-function SkyDome({ topColor = '#0b1224', bottomColor = '#25304d' }) {
+function pbrKindFromFloorPattern(pattern = 'wood') {
+  switch (String(pattern || '').toLowerCase()) {
+    case 'tile':
+    case 'terrazzo':
+      return 'tile';
+    case 'stone':
+    case 'marble':
+      return 'marble';
+    case 'carpet':
+      return 'carpet';
+    case 'deck':
+      return 'deck';
+    case 'sand':
+      return 'sand';
+    case 'grass':
+      return 'grass';
+    case 'wood':
+    default:
+      return 'wood';
+  }
+}
+
+// ---- Procedural Sky Dome with Horizon Glow, Sun/Moon Halo & Evening Stars ----
+function SkyDome({
+  topColor = '#0b1224',
+  bottomColor = '#25304d',
+  sunColor = '#fbbf24',
+  sunDirection = [0.35, 0.65, 0.55],
+  evening = true,
+}) {
   const mat = useMemo(
     () =>
       new ShaderMaterial({
         side: BackSide,
         depthWrite: false,
         uniforms: {
-          uTop: { value: new Color(topColor) },
-          uBottom: { value: new Color(bottomColor) },
+          uTop: { value: new Color('#0b1224') },
+          uBottom: { value: new Color('#25304d') },
+          uSunColor: { value: new Color('#fbbf24') },
+          uSunDir: { value: new Vector3(0.35, 0.65, 0.55).normalize() },
+          uEvening: { value: 1.0 },
+          uTime: { value: 0.0 },
         },
         vertexShader: `
-          varying vec3 vWorldPos;
+          varying vec3 vWorldDir;
           void main() {
             vec4 wp = modelMatrix * vec4(position, 1.0);
-            vWorldPos = wp.xyz;
+            vWorldDir = normalize(wp.xyz);
             gl_Position = projectionMatrix * viewMatrix * wp;
           }
         `,
         fragmentShader: `
           uniform vec3 uTop;
           uniform vec3 uBottom;
-          varying vec3 vWorldPos;
+          uniform vec3 uSunColor;
+          uniform vec3 uSunDir;
+          uniform float uEvening;
+          uniform float uTime;
+          varying vec3 vWorldDir;
+
+          float hash31(vec3 p) {
+            p = fract(p * 103.13);
+            p += dot(p, p.yzx + 31.32);
+            return fract((p.x + p.y) * p.z);
+          }
+
           void main() {
-            float h = normalize(vWorldPos).y;
-            float t = clamp(pow(max(h, 0.0), 0.6), 0.0, 1.0);
-            gl_FragColor = vec4(mix(uBottom, uTop, t), 1.0);
+            vec3 dir = normalize(vWorldDir);
+            float h = clamp(dir.y, 0.0, 1.0);
+            float skyT = pow(h, 0.58);
+            vec3 col = mix(uBottom, uTop, skyT);
+
+            // Warm atmospheric horizon band
+            float horizonBand = exp(-abs(dir.y) * 9.0);
+            col += uSunColor * horizonBand * (uEvening > 0.5 ? 0.14 : 0.22);
+
+            // Soft solar / lunar atmospheric halo
+            float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
+            float halo = pow(sunDot, 12.0) * 0.28 + pow(sunDot, 96.0) * 0.65;
+            col += uSunColor * halo * (uEvening > 0.5 ? 0.35 : 0.8);
+
+            // Subtle twinkling starfield in evening / nightclub skies
+            if (uEvening > 0.5 && dir.y > 0.08) {
+              vec3 cell = floor(dir * 210.0);
+              float starRand = hash31(cell);
+              if (starRand > 0.9945) {
+                float twinkle = 0.55 + 0.45 * sin(uTime * 1.8 + starRand * 120.0);
+                float elevMask = smoothstep(0.08, 0.42, dir.y);
+                col += vec3(0.88, 0.93, 1.0) * twinkle * elevMask * 0.85;
+              }
+            }
+
+            gl_FragColor = vec4(col, 1.0);
           }
         `,
       }),
@@ -112,44 +191,84 @@ function SkyDome({ topColor = '#0b1224', bottomColor = '#25304d' }) {
   useEffect(() => {
     mat.uniforms.uTop.value.set(topColor);
     mat.uniforms.uBottom.value.set(bottomColor);
-  }, [mat, topColor, bottomColor]);
+    mat.uniforms.uSunColor.value.set(sunColor);
+    mat.uniforms.uSunDir.value.set(...sunDirection).normalize();
+    mat.uniforms.uEvening.value = evening ? 1.0 : 0.0;
+  }, [mat, topColor, bottomColor, sunColor, sunDirection, evening]);
+
+  useFrame((state) => {
+    mat.uniforms.uTime.value = state.clock.elapsedTime;
+  });
 
   useEffect(() => () => mat.dispose(), [mat]);
 
   return (
     <mesh material={mat} renderOrder={-10}>
-      <sphereGeometry args={[85, 24, 16]} />
+      <sphereGeometry args={[86, 32, 20]} />
     </mesh>
   );
 }
 
-// ---- Stylized Urban Metro / Dubai Skyline Backdrop -----------------------------
+// ---- Stylized Urban Metro / Dubai Skyline Backdrop with Instanced Lit Windows ----
 function MetroSkyline({ evening = true, accent = '#fbbf24' }) {
-  const towers = useMemo(() => {
+  const winRef = useRef();
+  const dummy = useMemo(() => new Object3D(), []);
+
+  const { towers, windows } = useMemo(() => {
     const out = [];
+    const winList = [];
     const count = 28;
     for (let i = 0; i < count; i += 1) {
       const ang = (i / count) * Math.PI * 2;
-      // Keep the front approach open for camera sightline
       if (Math.sin(ang) > 0.72) continue;
       const dist = 42 + ((i * 7) % 14);
-      const h = 10 + ((i * 11) % 24);
+      const h = 11 + ((i * 11) % 24);
       const w = 3.2 + ((i * 3) % 4);
       const d = 3.0 + ((i * 5) % 3);
-      out.push({
-        x: Math.cos(ang) * dist,
-        z: Math.sin(ang) * dist,
-        w,
-        h,
-        d,
-        ry: -ang,
-        litColor: i % 3 === 0 ? '#38bdf8' : i % 2 === 0 ? accent : '#fde68a',
-      });
+      const x = Math.cos(ang) * dist;
+      const z = Math.sin(ang) * dist;
+      const ry = -ang;
+      const litColor = i % 3 === 0 ? '#38bdf8' : i % 2 === 0 ? accent : '#fde68a';
+      out.push({ x, z, w, h, d, ry, litColor });
+
+      // Illuminated skyscraper window bands facing the venue
+      const cosR = Math.cos(ry);
+      const sinR = Math.sin(ry);
+      const rows = Math.min(6, Math.floor(h / 3.2));
+      for (let r = 1; r <= rows; r += 1) {
+        if ((i + r) % 2 === 0) continue;
+        const wy = r * 2.7;
+        const lx = -w * 0.52;
+        winList.push({
+          x: x + lx * cosR,
+          y: wy,
+          z: z - lx * sinR,
+          ry,
+          sx: 0.08,
+          sy: 0.35,
+          sz: d * 0.68,
+          color: litColor,
+        });
+      }
     }
-    return out;
+    return { towers: out, windows: winList };
   }, [accent]);
 
-  const bodyColor = evening ? '#121828' : '#7b8ba1';
+  useEffect(() => {
+    if (!winRef.current || !windows.length) return;
+    windows.forEach((w, i) => {
+      dummy.position.set(w.x, w.y, w.z);
+      dummy.rotation.set(0, w.ry, 0);
+      dummy.scale.set(w.sx, w.sy, w.sz);
+      dummy.updateMatrix();
+      winRef.current.setMatrixAt(i, dummy.matrix);
+      winRef.current.setColorAt(i, new Color(w.color));
+    });
+    winRef.current.instanceMatrix.needsUpdate = true;
+    if (winRef.current.instanceColor) winRef.current.instanceColor.needsUpdate = true;
+  }, [windows, dummy]);
+
+  const bodyColor = evening ? '#101624' : '#7b8ba1';
 
   return (
     <group>
@@ -157,15 +276,42 @@ function MetroSkyline({ evening = true, accent = '#fbbf24' }) {
         <group key={i} position={[t.x, t.h / 2 - 0.5, t.z]} rotation={[0, t.ry, 0]}>
           <mesh>
             <boxGeometry args={[t.w, t.h, t.d]} />
-            <meshStandardMaterial color={bodyColor} roughness={0.6} metalness={0.35} />
+            <meshStandardMaterial color={bodyColor} roughness={0.55} metalness={0.42} />
           </mesh>
+          {/* Stepped penthouse tier on taller towers */}
+          {i % 2 === 0 && (
+            <mesh position={[0, t.h / 2 + 1.1, 0]}>
+              <boxGeometry args={[t.w * 0.65, 2.2, t.d * 0.65]} />
+              <meshStandardMaterial color={bodyColor} roughness={0.5} metalness={0.45} />
+            </mesh>
+          )}
           {/* Glowing roofline crown */}
-          <mesh position={[0, t.h / 2 + 0.08, 0]}>
-            <boxGeometry args={[t.w + 0.1, 0.16, t.d + 0.1]} />
-            <meshBasicMaterial color={t.litColor} transparent opacity={evening ? 0.65 : 0.25} />
+          <mesh position={[0, t.h / 2 + (i % 2 === 0 ? 2.25 : 0.08), 0]}>
+            <boxGeometry args={[(i % 2 === 0 ? t.w * 0.68 : t.w + 0.1), 0.15, (i % 2 === 0 ? t.d * 0.68 : t.d + 0.1)]} />
+            <meshStandardMaterial
+              color={t.litColor}
+              emissive={t.litColor}
+              emissiveIntensity={evening ? 1.85 : 0.45}
+              toneMapped={false}
+            />
           </mesh>
         </group>
       ))}
+      {windows.length > 0 && (
+        <instancedMesh
+          key={`sky_wins_${windows.length}`}
+          ref={winRef}
+          args={[undefined, undefined, windows.length]}
+          frustumCulled={false}
+        >
+          <boxGeometry args={[1, 1, 1]} />
+          <meshBasicMaterial
+            transparent
+            opacity={evening ? 0.72 : 0.22}
+            toneMapped={false}
+          />
+        </instancedMesh>
+      )}
     </group>
   );
 }
@@ -177,7 +323,6 @@ function buildSlabShape(width, depth, footprint = 'l_shape') {
   const s = new Shape();
 
   if (footprint === 'curved_atrium') {
-    const r = Math.min(hw, hd) * 1.04;
     s.absellipse(0, 0, hw * 1.02, hd * 1.02, 0, Math.PI * 2, false, 0);
     return s;
   }
@@ -197,7 +342,6 @@ function buildSlabShape(width, depth, footprint = 'l_shape') {
   }
 
   if (footprint === 'l_shape') {
-    // Notch top-right corner for courtyard terrace feel
     const nx = hw * 0.22;
     const ny = -hd * 0.18;
     s.moveTo(-hw, -hd);
@@ -239,12 +383,31 @@ function buildSlabShape(width, depth, footprint = 'l_shape') {
   return s;
 }
 
-function FloorSlab({ floorInfo, accent = '#c9a227', onClick }) {
-  const { width, depth, shape = 'l_shape', y = 0, color = '#2a2e38', cutout, level = 0 } = floorInfo;
-  const geom = useMemo(() => {
+function FloorSlab({
+  floorInfo,
+  accent = '#c9a227',
+  enablePbr = true,
+  enableReflections = true,
+  reflectionStrength = 0.72,
+  onClick,
+}) {
+  const {
+    width,
+    depth,
+    shape = 'l_shape',
+    y = 0,
+    color = '#2a2e38',
+    pattern = 'wood',
+    cutout,
+    level = 0,
+  } = floorInfo;
+
+  const slabDepth = level === 0 ? 0.24 : 0.22;
+  const bevelT = 0.04;
+
+  const { geom, capGeom } = useMemo(() => {
     const slab = buildSlabShape(width, depth, shape);
     if (cutout && cutout.w > 1 && cutout.d > 1) {
-      // Note: Shape is rotated -PI/2 around X, so shape.y maps to -world.z
       const hole = new Path();
       const hx = cutout.x || 0;
       const hy = -(cutout.z || 0);
@@ -258,62 +421,320 @@ function FloorSlab({ floorInfo, accent = '#c9a227', onClick }) {
       slab.holes.push(hole);
     }
     const g = new ExtrudeGeometry(slab, {
-      depth: level === 0 ? 0.24 : 0.22,
+      depth: slabDepth,
       bevelEnabled: true,
-      bevelThickness: 0.04,
+      bevelThickness: bevelT,
       bevelSize: 0.04,
       bevelSegments: 2,
       curveSegments: 24,
     });
     g.rotateX(-Math.PI / 2);
-    return g;
-  }, [width, depth, shape, cutout, level]);
 
-  useEffect(() => () => geom.dispose(), [geom]);
+    const cap = level === 0 ? new ShapeGeometry(slab, 24) : null;
+    return { geom: g, capGeom: cap };
+  }, [width, depth, shape, cutout, level, slabDepth]);
+
+  useEffect(() => () => {
+    geom.dispose();
+    capGeom?.dispose();
+  }, [geom, capGeom]);
+
+  const pbrKind = useMemo(() => pbrKindFromFloorPattern(pattern), [pattern]);
+  const floorMaps = useMemo(
+    () => (enablePbr ? getPbrMaps(pbrKind, [0.35, 0.35]) : null),
+    [enablePbr, pbrKind],
+  );
+  const floorNormalScale = useMemo(() => {
+    const [nx, ny] = normalScaleForKind(pbrKind);
+    return new Vector2(nx, ny);
+  }, [pbrKind]);
+
+  const isReflectiveSurface =
+    level === 0 &&
+    enableReflections &&
+    !['carpet', 'grass', 'sand'].includes(pbrKind) &&
+    capGeom;
+  const isGlossyStone = ['tile', 'marble'].includes(pbrKind);
+
+  const handleFloorPointer = onClick
+    ? (e) => {
+        if (e.button !== 0) return;
+        e.stopPropagation();
+        onClick(e.point.x, e.point.z, level);
+      }
+    : undefined;
 
   return (
-    <group position={[0, y - (level === 0 ? 0.24 : 0.22), 0]}>
+    <group position={[0, y, 0]}>
+      {/* Offset by -(slabDepth + bevelT) so the TOP of the slab sits at exact world y */}
       <mesh
+        position={[0, -(slabDepth + bevelT), 0]}
         geometry={geom}
         receiveShadow
         castShadow={level > 0}
-        onPointerDown={
-          onClick
-            ? (e) => {
-                // Only treat plain left clicks near the floor top as walk targets
-                if (e.button !== 0) return;
-                e.stopPropagation();
-                onClick(e.point.x, e.point.z, level);
-              }
-            : undefined
-        }
+        onPointerDown={!isReflectiveSurface ? handleFloorPointer : undefined}
       >
         <meshStandardMaterial
           color={color}
-          roughness={level === 0 ? 0.34 : 0.42}
-          metalness={level === 0 ? 0.14 : 0.12}
+          map={floorMaps?.map || null}
+          normalMap={floorMaps?.normalMap || null}
+          normalScale={floorNormalScale}
+          roughnessMap={floorMaps?.roughnessMap || null}
+          roughness={isGlossyStone ? 0.28 : pbrKind === 'carpet' ? 0.92 : 0.44}
+          metalness={isGlossyStone ? 0.14 : 0.08}
+          envMapIntensity={1.05}
         />
       </mesh>
-      {/* Glass safety balustrade around mezzanine cutout */}
+
+      {/* Real-time Planar Reflection Surface (horizontal ShapeGeometry -> normal +Y) */}
+      {isReflectiveSurface && (
+        <mesh
+          geometry={capGeom}
+          rotation={[-Math.PI / 2, 0, 0]}
+          position={[0, 0.002, 0]}
+          receiveShadow
+          onPointerDown={handleFloorPointer}
+        >
+          <MeshReflectorMaterial
+            resolution={512}
+            blur={isGlossyStone ? [260, 80] : [320, 120]}
+            mixBlur={isGlossyStone ? 0.76 : 0.88}
+            mixStrength={isGlossyStone ? reflectionStrength * 1.15 : reflectionStrength * 0.55}
+            mirror={isGlossyStone ? 0.46 : 0.28}
+            depthScale={0.22}
+            minDepthThreshold={0.45}
+            maxDepthThreshold={1.35}
+            mixContrast={1.06}
+            color={color}
+            map={floorMaps?.map || null}
+            normalMap={floorMaps?.normalMap || null}
+            normalScale={isGlossyStone ? [0.16, 0.16] : [0.22, 0.22]}
+            roughnessMap={floorMaps?.roughnessMap || null}
+            roughness={isGlossyStone ? 0.24 : 0.42}
+            metalness={isGlossyStone ? 0.18 : 0.1}
+          />
+        </mesh>
+      )}
+
+      {/* Complete 4-sided glass safety balustrade + brass stanchions around mezzanine cutout */}
       {cutout && cutout.w > 1 && cutout.d > 1 && (
-        <group position={[cutout.x, 0.78, cutout.z]}>
-          <mesh position={[0, 0, -cutout.d / 2]}>
-            <boxGeometry args={[cutout.w, 1.0, 0.06]} />
-            <meshStandardMaterial color="#bcd7e6" roughness={0.08} transparent opacity={0.32} />
-          </mesh>
-          <mesh position={[0, 0.52, -cutout.d / 2]}>
-            <boxGeometry args={[cutout.w + 0.08, 0.05, 0.1]} />
-            <meshStandardMaterial color={accent} roughness={0.25} metalness={0.85} />
-          </mesh>
-          <mesh position={[-cutout.w / 2, 0, 0]}>
-            <boxGeometry args={[0.06, 1.0, cutout.d]} />
-            <meshStandardMaterial color="#bcd7e6" roughness={0.08} transparent opacity={0.32} />
-          </mesh>
-          <mesh position={[cutout.w / 2, 0, 0]}>
-            <boxGeometry args={[0.06, 1.0, cutout.d]} />
-            <meshStandardMaterial color="#bcd7e6" roughness={0.08} transparent opacity={0.32} />
-          </mesh>
+        <group position={[cutout.x, 0.52, cutout.z]}>
+          {/* Back & Front glass */}
+          {[-cutout.d / 2, cutout.d / 2].map((zOff, idx) => (
+            <group key={`fb_${idx}`} position={[0, 0, zOff]}>
+              <mesh>
+                <boxGeometry args={[cutout.w, 1.0, 0.05]} />
+                <meshPhysicalMaterial
+                  color="#bcd7e6"
+                  roughness={0.06}
+                  clearcoat={0.9}
+                  transparent
+                  opacity={0.26}
+                  depthWrite={false}
+                />
+              </mesh>
+              <mesh position={[0, 0.52, 0]}>
+                <boxGeometry args={[cutout.w + 0.08, 0.05, 0.09]} />
+                <meshStandardMaterial color={accent} roughness={0.25} metalness={0.88} />
+              </mesh>
+            </group>
+          ))}
+          {/* Left & Right glass */}
+          {[-cutout.w / 2, cutout.w / 2].map((xOff, idx) => (
+            <group key={`lr_${idx}`} position={[xOff, 0, 0]}>
+              <mesh>
+                <boxGeometry args={[0.05, 1.0, cutout.d]} />
+                <meshPhysicalMaterial
+                  color="#bcd7e6"
+                  roughness={0.06}
+                  clearcoat={0.9}
+                  transparent
+                  opacity={0.26}
+                  depthWrite={false}
+                />
+              </mesh>
+              <mesh position={[0, 0.52, 0]}>
+                <boxGeometry args={[0.09, 0.05, cutout.d + 0.08]} />
+                <meshStandardMaterial color={accent} roughness={0.25} metalness={0.88} />
+              </mesh>
+            </group>
+          ))}
+          {/* Corner brass stanchions */}
+          {[
+            [-cutout.w / 2, -cutout.d / 2],
+            [cutout.w / 2, -cutout.d / 2],
+            [-cutout.w / 2, cutout.d / 2],
+            [cutout.w / 2, cutout.d / 2],
+          ].map(([sx, sz], idx) => (
+            <mesh key={`st_${idx}`} position={[sx, 0.02, sz]} castShadow>
+              <cylinderGeometry args={[0.04, 0.045, 1.06, 10]} />
+              <meshStandardMaterial color={accent} roughness={0.25} metalness={0.9} />
+            </mesh>
+          ))}
         </group>
+      )}
+    </group>
+  );
+}
+
+// ---- Planar Reflecting Infinity Pool Water Surface ---------------------------
+function ReflectingPoolSurface({ prop, reflectionStrength = 0.85 }) {
+  const normalMap = useMemo(() => {
+    const maps = getPbrMaps('water', [2.4, 1.4]);
+    return maps?.normalMap || null;
+  }, []);
+
+  useFrame((_, delta) => {
+    if (!normalMap) return;
+    normalMap.offset.x = (normalMap.offset.x + delta * 0.025) % 1;
+    normalMap.offset.y = (normalMap.offset.y + delta * 0.018) % 1;
+  });
+
+  const s = prop.scale?.x || 1;
+  return (
+    <mesh
+      position={[prop.position?.x || 0, (prop.position?.y || 0) + 0.256 * s, prop.position?.z || 0]}
+      rotation={[-Math.PI / 2, 0, prop.rotation?.y || 0]}
+      scale={[s, s, 1]}
+    >
+      <planeGeometry args={[4.86, 2.46]} />
+      <MeshReflectorMaterial
+        resolution={256}
+        blur={[120, 40]}
+        mixBlur={0.42}
+        mixStrength={reflectionStrength * 1.3}
+        mirror={0.74}
+        color="#1898c4"
+        normalMap={normalMap}
+        normalScale={[0.42, 0.42]}
+        distortionMap={normalMap}
+        distortion={0.04}
+        roughness={0.08}
+        metalness={0.12}
+      />
+    </mesh>
+  );
+}
+
+// ---- Architectural Wall / Glass Curtain / Column Renderer with PBR & Mullions -
+function ArchitecturalElement({ wall, enablePbr = true }) {
+  const w = wall.size?.[0] || 1;
+  const h = wall.size?.[1] || 3;
+  const d = wall.size?.[2] || 0.2;
+  const ry = wall.rotation?.y || 0;
+  const px = wall.position?.x || 0;
+  const py = wall.position?.y || 0;
+  const pz = wall.position?.z || 0;
+
+  const isGlass = wall.kind === 'glass' || wall.kind === 'rail';
+  const isTrim = wall.kind === 'trim';
+  const isCol = wall.kind === 'column';
+
+  const pbrKind = useMemo(() => {
+    if (!enablePbr || isGlass || isTrim) return null;
+    if (isCol) return 'metal';
+    return pbrKindFromFloorPattern(wall.pattern || 'stone');
+  }, [enablePbr, isGlass, isTrim, isCol, wall.pattern]);
+
+  const maps = useMemo(() => {
+    if (!pbrKind) return null;
+    const span = Math.max(w, d);
+    return getPbrMaps(pbrKind, [Math.max(1, span / 2.6), Math.max(1, h / 2.6)]);
+  }, [pbrKind, w, d, h]);
+
+  const normalScale = useMemo(() => {
+    if (!pbrKind) return undefined;
+    const [nx, ny] = normalScaleForKind(pbrKind);
+    return new Vector2(nx, ny);
+  }, [pbrKind]);
+
+  // Intermediate glass curtain mullions along wide glazed panels
+  const mullions = useMemo(() => {
+    if (!isGlass) return [];
+    const span = Math.max(w, d);
+    const count = Math.max(2, Math.floor(span / 2.1) + 1);
+    const alongX = w >= d;
+    const pts = [];
+    for (let i = 0; i < count; i += 1) {
+      const offset = -span / 2 + (i / (count - 1)) * span;
+      pts.push(alongX ? [offset, 0, 0] : [0, 0, offset]);
+    }
+    return pts;
+  }, [isGlass, w, d]);
+
+  return (
+    <group position={[px, py + h / 2, pz]} rotation={[0, ry, 0]}>
+      <mesh castShadow={!isGlass && !isTrim} receiveShadow={!isTrim}>
+        <boxGeometry args={[w, h, d]} />
+        {isGlass ? (
+          <meshPhysicalMaterial
+            color={wall.color || '#bcd7e6'}
+            roughness={0.06}
+            metalness={0.08}
+            clearcoat={0.92}
+            clearcoatRoughness={0.06}
+            ior={1.5}
+            transparent
+            opacity={0.24}
+            depthWrite={false}
+            envMapIntensity={1.5}
+          />
+        ) : (
+          <meshStandardMaterial
+            color={wall.color || '#2a2320'}
+            map={maps?.map || null}
+            normalMap={maps?.normalMap || null}
+            normalScale={normalScale}
+            roughnessMap={maps?.roughnessMap || null}
+            roughness={isTrim ? 0.2 : isCol ? 0.3 : 0.68}
+            metalness={isCol ? 0.78 : isTrim ? 0.2 : 0.12}
+            emissive={isTrim ? wall.color || '#fbbf24' : '#000000'}
+            emissiveIntensity={isTrim ? 1.65 : 0}
+            toneMapped={!isTrim}
+          />
+        )}
+      </mesh>
+
+      {/* Glass curtain frames & mullions */}
+      {isGlass && (
+        <>
+          <mesh position={[0, h / 2, 0]}>
+            <boxGeometry args={[w + 0.04, 0.06, d + 0.05]} />
+            <meshStandardMaterial color="#1f242e" roughness={0.3} metalness={0.8} />
+          </mesh>
+          <mesh position={[0, -h / 2 + 0.03, 0]}>
+            <boxGeometry args={[w + 0.04, 0.06, d + 0.05]} />
+            <meshStandardMaterial color="#1f242e" roughness={0.3} metalness={0.8} />
+          </mesh>
+          {mullions.map((mPos, idx) => (
+            <mesh key={idx} position={mPos}>
+              <boxGeometry args={[0.055, h, 0.09]} />
+              <meshStandardMaterial color="#232833" roughness={0.32} metalness={0.78} />
+            </mesh>
+          ))}
+        </>
+      )}
+
+      {/* Architectural skirting / baseboard on solid walls */}
+      {wall.kind === 'wall' && (
+        <mesh position={[0, -h / 2 + 0.06, 0]}>
+          <boxGeometry args={[w + 0.02, 0.12, d + 0.03]} />
+          <meshStandardMaterial color="#191d26" roughness={0.4} metalness={0.4} />
+        </mesh>
+      )}
+
+      {/* Brass collar & plinth on structural columns */}
+      {isCol && (
+        <>
+          <mesh position={[0, -h / 2 + 0.08, 0]}>
+            <boxGeometry args={[w + 0.1, 0.16, d + 0.1]} />
+            <meshStandardMaterial color="#c9a227" roughness={0.28} metalness={0.88} />
+          </mesh>
+          <mesh position={[0, h / 2 - 0.08, 0]}>
+            <boxGeometry args={[w + 0.1, 0.14, d + 0.1]} />
+            <meshStandardMaterial color="#c9a227" roughness={0.28} metalness={0.88} />
+          </mesh>
+        </>
       )}
     </group>
   );
@@ -323,36 +744,53 @@ function FloorSlab({ floorInfo, accent = '#c9a227', onClick }) {
 function GlassElevatorCab({ elevator }) {
   const cabRef = useRef();
   const maxY = ((elevator?.levels?.length || 3) - 1) * (elevator?.floor_height || 4.0);
+  const shaftH = maxY + 3.2;
+
   useFrame((state) => {
     if (!cabRef.current) return;
     const t = state.clock.elapsedTime * 0.45;
     cabRef.current.position.y = (Math.sin(t) * 0.5 + 0.5) * maxY + 1.25;
   });
+
   if (!elevator?.position) return null;
   return (
     <group position={[elevator.position.x, 0, elevator.position.z]}>
-      <mesh position={[0, (maxY + 3.2) / 2, -1.0]}>
-        <boxGeometry args={[2.0, maxY + 3.2, 0.08]} />
-        <meshStandardMaterial color="#bcd7e6" roughness={0.08} transparent opacity={0.22} />
+      {/* Back + Left + Right glass shaft walls */}
+      <mesh position={[0, shaftH / 2, -1.0]}>
+        <boxGeometry args={[2.0, shaftH, 0.06]} />
+        <meshPhysicalMaterial color="#bcd7e6" roughness={0.06} clearcoat={0.9} transparent opacity={0.22} depthWrite={false} />
+      </mesh>
+      <mesh position={[-1.0, shaftH / 2, 0]}>
+        <boxGeometry args={[0.06, shaftH, 2.0]} />
+        <meshPhysicalMaterial color="#bcd7e6" roughness={0.06} clearcoat={0.9} transparent opacity={0.22} depthWrite={false} />
+      </mesh>
+      <mesh position={[1.0, shaftH / 2, 0]}>
+        <boxGeometry args={[0.06, shaftH, 2.0]} />
+        <meshPhysicalMaterial color="#bcd7e6" roughness={0.06} clearcoat={0.9} transparent opacity={0.22} depthWrite={false} />
+      </mesh>
+      {/* Shaft cap */}
+      <mesh position={[0, shaftH + 0.06, 0]}>
+        <boxGeometry args={[2.16, 0.14, 2.16]} />
+        <meshStandardMaterial color="#181c24" roughness={0.3} metalness={0.85} />
       </mesh>
       {[[-1, -1], [1, -1], [-1, 1], [1, 1]].map(([cx, cz], i) => (
-        <mesh key={i} position={[cx, (maxY + 3.2) / 2, cz]}>
-          <boxGeometry args={[0.09, maxY + 3.2, 0.09]} />
-          <meshStandardMaterial color="#c9a227" roughness={0.25} metalness={0.9} />
+        <mesh key={i} position={[cx, shaftH / 2, cz]}>
+          <boxGeometry args={[0.09, shaftH, 0.09]} />
+          <meshStandardMaterial color="#c9a227" roughness={0.24} metalness={0.9} />
         </mesh>
       ))}
       <group ref={cabRef}>
         <mesh>
           <boxGeometry args={[1.76, 2.35, 1.76]} />
-          <meshStandardMaterial color="#bae6fd" roughness={0.08} transparent opacity={0.28} />
+          <meshPhysicalMaterial color="#bae6fd" roughness={0.06} clearcoat={0.9} transparent opacity={0.28} depthWrite={false} />
         </mesh>
         <mesh position={[0, -1.12, 0]}>
           <boxGeometry args={[1.78, 0.12, 1.78]} />
-          <meshStandardMaterial color="#181c24" roughness={0.35} metalness={0.6} />
+          <meshStandardMaterial color="#181c24" roughness={0.35} metalness={0.65} />
         </mesh>
         <mesh position={[0, 1.12, 0]}>
           <boxGeometry args={[1.78, 0.08, 1.78]} />
-          <meshBasicMaterial color="#ffe4a0" />
+          <meshStandardMaterial color="#fff3d1" emissive="#ffd27a" emissiveIntensity={1.9} toneMapped={false} />
         </mesh>
       </group>
     </group>
@@ -365,6 +803,7 @@ function EntranceConfetti({ origin, triggerKey }) {
   const meshRef = useRef();
   const startRef = useRef(0);
   const activeRef = useRef(false);
+  const clearedRef = useRef(false);
   const dummy = useMemo(() => new Object3D(), []);
   const colors = useMemo(
     () => [new Color('#fbbf24'), new Color('#fb7185'), new Color('#38bdf8'), new Color('#fef3c7'), new Color('#a855f7')],
@@ -399,16 +838,20 @@ function EntranceConfetti({ origin, triggerKey }) {
     if (triggerKey > 0) {
       startRef.current = performance.now();
       activeRef.current = true;
+      clearedRef.current = false;
     }
   }, [triggerKey]);
 
   useFrame(() => {
     if (!meshRef.current) return;
     if (!activeRef.current) {
-      dummy.scale.set(0, 0, 0);
-      dummy.updateMatrix();
-      for (let i = 0; i < count; i += 1) meshRef.current.setMatrixAt(i, dummy.matrix);
-      meshRef.current.instanceMatrix.needsUpdate = true;
+      if (!clearedRef.current) {
+        dummy.scale.set(0, 0, 0);
+        dummy.updateMatrix();
+        for (let i = 0; i < count; i += 1) meshRef.current.setMatrixAt(i, dummy.matrix);
+        meshRef.current.instanceMatrix.needsUpdate = true;
+        clearedRef.current = true;
+      }
       return;
     }
     const elapsed = (performance.now() - startRef.current) / 1000;
@@ -501,7 +944,7 @@ function CameraRig({ view, controlsRef, follow }) {
 }
 
 // ---- Named Animated NPCs -------------------------------------------------------
-function NpcFigure({ recipe, npc, animate, showName }) {
+function NpcFigure({ recipe, npc, animate, showName, enablePbr = true }) {
   const ref = useRef();
   const phase = useMemo(() => (npc.id || '').length * 0.7, [npc.id]);
   const baseY = npc.position?.y || 0;
@@ -510,14 +953,16 @@ function NpcFigure({ recipe, npc, animate, showName }) {
     if (!ref.current || !animate) return;
     const t = state.clock.elapsedTime + phase;
     if (npc.animation === 'greeting') {
-      ref.current.rotation.y = (npc.rotation?.y || 0) + Math.sin(t * 2) * 0.2;
-      ref.current.position.y = baseY + Math.sin(t * 2) * 0.025;
+      ref.current.rotation.y = (npc.rotation?.y || 0) + Math.sin(t * 1.8) * 0.16;
+      ref.current.position.y = baseY + Math.sin(t * 2.1) * 0.02;
     } else if (npc.animation === 'serving' || npc.animation === 'vibing') {
-      ref.current.position.y = baseY + Math.abs(Math.sin(t * 3)) * 0.04;
+      ref.current.position.y = baseY + Math.abs(Math.sin(t * 2.8)) * 0.032;
+      ref.current.rotation.y = (npc.rotation?.y || 0) + Math.sin(t * 1.1) * 0.08;
     } else if (npc.animation === 'pouring') {
-      ref.current.rotation.z = Math.sin(t * 2) * 0.06;
+      ref.current.rotation.z = Math.sin(t * 2) * 0.055;
+      ref.current.position.y = baseY + Math.sin(t * 1.5) * 0.012;
     } else {
-      ref.current.position.y = baseY + Math.sin(t * 1.5) * 0.015;
+      ref.current.position.y = baseY + Math.sin(t * 1.5) * 0.014;
     }
   });
 
@@ -529,7 +974,7 @@ function NpcFigure({ recipe, npc, animate, showName }) {
       position={[npc.position?.x || 0, baseY, npc.position?.z || 0]}
       rotation={[0, npc.rotation?.y || 0, 0]}
     >
-      <PropMesh recipe={recipe} />
+      <PropMesh recipe={recipe} enablePbr={enablePbr} />
       {showName && label && (
         <Html center position={[0, 1.85, 0]} distanceFactor={15} zIndexRange={[18, 0]}>
           <div className="pointer-events-none whitespace-nowrap rounded-full border border-white/20 bg-slate-950/80 px-2.5 py-0.5 text-[10px] font-medium text-amber-200 shadow-lg backdrop-blur">
@@ -541,15 +986,43 @@ function NpcFigure({ recipe, npc, animate, showName }) {
   );
 }
 
-// ---- Interactive 3D Table ------------------------------------------------------
-function SceneTable({ table, status, marker, highlight, showLabel, onSelect }) {
+// ---- Interactive 3D Table (PBR Marble / Wood top + Crisp Status Halo) --------
+function SceneTable({
+  table,
+  status,
+  marker,
+  highlight,
+  showLabel,
+  evening = true,
+  enablePbr = true,
+  onSelect,
+}) {
   const meta = SCENE_TABLE_STATUS[status] || SCENE_TABLE_STATUS.free;
-  const color = highlight ? '#fb923c' : meta.color;
-  const isRound = table.shape === 'round';
-  const radius = isRound ? 0.72 : 0.78;
+  const statusColor = highlight ? '#fb923c' : meta.color;
+  const isRound = table.shape !== 'rect';
+  const isSquare = table.shape === 'square';
+  const radius = isRound ? (isSquare ? 0.68 : 0.72) : 0.78;
   const h = 0.74;
   const markerRecipe = marker ? MARKER_RECIPE[marker] : null;
   const floorY = table.position?.y || 0;
+
+  // Alternate marble / warm walnut look deterministically so dining tables look realistic
+  const isMarbleTop = useMemo(() => {
+    const num = parseInt(String(table.label || '').replace(/\D/g, ''), 10);
+    return Number.isFinite(num) ? num % 2 === 1 : true;
+  }, [table.label]);
+
+  const topKind = isMarbleTop ? 'marble' : 'wood';
+  const topColor = isMarbleTop ? '#ede8df' : '#7b5233';
+  const topMaps = useMemo(
+    () => (enablePbr ? getPbrMaps(topKind, [1, 1]) : null),
+    [enablePbr, topKind],
+  );
+  const metalMaps = useMemo(() => (enablePbr ? getPbrMaps('metal', [1, 1]) : null), [enablePbr]);
+  const topNormalScale = useMemo(() => {
+    const [nx, ny] = normalScaleForKind(topKind);
+    return new Vector2(nx, ny);
+  }, [topKind]);
 
   return (
     <group
@@ -564,31 +1037,92 @@ function SceneTable({ table, status, marker, highlight, showLabel, onSelect }) {
           : undefined
       }
     >
+      {/* Realistic PBR Marble / Walnut Tabletop */}
       {isRound ? (
-        <mesh position={[0, h - 0.03, 0]} castShadow receiveShadow>
-          <cylinderGeometry args={[radius, radius, 0.07, 28]} />
-          <meshStandardMaterial color={color} roughness={0.3} metalness={0.12} />
-        </mesh>
+        <>
+          <mesh position={[0, h - 0.02, 0]} castShadow receiveShadow>
+            <cylinderGeometry args={[radius, radius, 0.065, 32]} />
+            <meshStandardMaterial
+              color={topColor}
+              map={topMaps?.map || null}
+              normalMap={topMaps?.normalMap || null}
+              normalScale={topNormalScale}
+              roughnessMap={topMaps?.roughnessMap || null}
+              roughness={isMarbleTop ? 0.24 : 0.42}
+              metalness={isMarbleTop ? 0.06 : 0.04}
+              envMapIntensity={1.15}
+            />
+          </mesh>
+          {/* Brushed brass tabletop edge trim */}
+          <mesh position={[0, h - 0.032, 0]}>
+            <cylinderGeometry args={[radius + 0.012, radius + 0.012, 0.022, 32]} />
+            <meshStandardMaterial
+              color="#c9a227"
+              roughnessMap={metalMaps?.roughnessMap || null}
+              roughness={0.28}
+              metalness={0.88}
+            />
+          </mesh>
+        </>
       ) : (
-        <RoundedBox args={[1.3, 0.08, 0.96]} radius={0.04} position={[0, h - 0.03, 0]} castShadow receiveShadow>
-          <meshStandardMaterial color={color} roughness={0.3} metalness={0.12} />
-        </RoundedBox>
+        <>
+          <RoundedBox args={[1.3, 0.075, 0.96]} radius={0.035} position={[0, h - 0.02, 0]} castShadow receiveShadow>
+            <meshStandardMaterial
+              color={topColor}
+              map={topMaps?.map || null}
+              normalMap={topMaps?.normalMap || null}
+              normalScale={topNormalScale}
+              roughnessMap={topMaps?.roughnessMap || null}
+              roughness={isMarbleTop ? 0.24 : 0.42}
+              metalness={isMarbleTop ? 0.06 : 0.04}
+              envMapIntensity={1.15}
+            />
+          </RoundedBox>
+          <mesh position={[0, h - 0.038, 0]}>
+            <boxGeometry args={[1.32, 0.02, 0.98]} />
+            <meshStandardMaterial color="#c9a227" roughness={0.28} metalness={0.88} />
+          </mesh>
+        </>
       )}
+
+      {/* Cast iron pedestal + brass plinth */}
       <mesh position={[0, (h - 0.06) / 2, 0]} castShadow>
-        <cylinderGeometry args={[0.065, 0.09, h - 0.06, 12]} />
-        <meshStandardMaterial color="#1f242c" roughness={0.35} metalness={0.75} />
+        <cylinderGeometry args={[0.065, 0.09, h - 0.06, 14]} />
+        <meshStandardMaterial color="#1f242c" roughness={0.35} metalness={0.78} />
       </mesh>
-      <mesh position={[0, 0.03, 0]}>
-        <cylinderGeometry args={[0.32, 0.36, 0.05, 16]} />
-        <meshStandardMaterial color="#c9a227" roughness={0.28} metalness={0.85} />
+      <mesh position={[0, 0.028, 0]}>
+        <cylinderGeometry args={[0.32, 0.36, 0.048, 20]} />
+        <meshStandardMaterial
+          color="#c9a227"
+          roughnessMap={metalMaps?.roughnessMap || null}
+          roughness={0.26}
+          metalness={0.88}
+        />
       </mesh>
-      <mesh position={[0, 0.02, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-        <ringGeometry args={[radius + 0.1, radius + 0.2, 28]} />
-        <meshBasicMaterial color={highlight ? '#fb923c' : color} transparent opacity={highlight ? 0.95 : 0.45} />
+
+      {/* Subtle status LED under-rim beacon + unmistakable floor status glow ring */}
+      <mesh position={[0, h - 0.06, 0]}>
+        <cylinderGeometry args={[isRound ? radius * 0.72 : 0.44, isRound ? radius * 0.72 : 0.44, 0.014, 24]} />
+        <meshStandardMaterial
+          color={statusColor}
+          emissive={statusColor}
+          emissiveIntensity={highlight ? 2.1 : evening ? 1.35 : 0.85}
+          toneMapped={false}
+        />
       </mesh>
+      <mesh position={[0, 0.008, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+        <ringGeometry args={[radius + 0.1, radius + 0.21, 32]} />
+        <meshBasicMaterial
+          color={statusColor}
+          transparent
+          opacity={highlight ? 0.95 : status === 'free' ? 0.62 : 0.42}
+          toneMapped={false}
+        />
+      </mesh>
+
       {markerRecipe && (
         <group position={[0, h, 0]}>
-          <PropMesh recipe={markerRecipe} />
+          <PropMesh recipe={markerRecipe} enablePbr={enablePbr} />
         </group>
       )}
       {showLabel && (
@@ -599,7 +1133,7 @@ function SceneTable({ table, status, marker, highlight, showLabel, onSelect }) {
               highlight
                 ? 'bg-orange-500 text-white ring-2 ring-orange-200'
                 : status === 'free'
-                  ? 'bg-emerald-950/85 text-emerald-200 ring-1 ring-emerald-400/40'
+                  ? 'bg-emerald-950/85 text-emerald-200 ring-1 ring-emerald-400/50'
                   : 'bg-slate-950/80 text-slate-200 ring-1 ring-white/15',
             ].join(' ')}
           >
@@ -612,30 +1146,12 @@ function SceneTable({ table, status, marker, highlight, showLabel, onSelect }) {
   );
 }
 
-function seatTransforms(table) {
-  const seats = Math.max(1, table.seats || 2);
-  const radius = (table.shape === 'rect' ? 0.75 : 0.62) + 0.28;
-  const y = table.position?.y || 0;
-  const out = [];
-  for (let i = 0; i < seats; i += 1) {
-    const ang = (i / seats) * Math.PI * 2;
-    out.push({
-      x: (table.position?.x || 0) + Math.cos(ang) * radius,
-      y,
-      z: (table.position?.z || 0) + Math.sin(ang) * radius,
-      ry: -ang + Math.PI / 2,
-      s: 1,
-    });
-  }
-  return out;
-}
-
-function GuestAvatar({ avatar, recipe }) {
+function GuestAvatar({ avatar, recipe, enablePbr = true }) {
   const ref = useRef();
   const prevPos = useRef({ x: 0, z: 0 });
   const heading = useRef(Math.PI);
 
-  useFrame((state) => {
+  useFrame((state, delta) => {
     if (!ref.current || !avatar) return;
     const dx = (avatar.x || 0) - prevPos.current.x;
     const dz = (avatar.z || 0) - prevPos.current.z;
@@ -644,22 +1160,28 @@ function GuestAvatar({ avatar, recipe }) {
       heading.current = Math.atan2(dx, dz);
       prevPos.current = { x: avatar.x || 0, z: avatar.z || 0 };
     }
+    const targetYaw = avatar.ry ?? heading.current;
+    // Shortest-path smooth yaw interpolation
+    let diff = targetYaw - ref.current.rotation.y;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    ref.current.rotation.y += diff * Math.min(1, delta * 10);
+
     const baseY = avatar.y || 0;
     ref.current.position.set(
       avatar.x || 0,
-      baseY + (moving ? Math.abs(Math.sin(state.clock.elapsedTime * 10)) * 0.08 : Math.sin(state.clock.elapsedTime * 2) * 0.015),
+      baseY + (moving ? Math.abs(Math.sin(state.clock.elapsedTime * 10)) * 0.075 : Math.sin(state.clock.elapsedTime * 2) * 0.015),
       avatar.z || 0,
     );
-    ref.current.rotation.y = avatar.ry ?? heading.current;
   });
 
   if (!avatar) return null;
   return (
     <group ref={ref} position={[avatar.x || 0, avatar.y || 0, avatar.z || 0]}>
-      <PropMesh recipe={recipe} />
-      <mesh position={[0, 0.03, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+      <PropMesh recipe={recipe} enablePbr={enablePbr} />
+      <mesh position={[0, 0.012, 0]} rotation={[-Math.PI / 2, 0, 0]}>
         <ringGeometry args={[0.32, 0.44, 24]} />
-        <meshBasicMaterial color="#fb923c" transparent opacity={0.85} />
+        <meshBasicMaterial color="#fb923c" transparent opacity={0.9} toneMapped={false} />
       </mesh>
       <Html center position={[0, 1.85, 0]} distanceFactor={14} zIndexRange={[20, 0]}>
         <div className="pointer-events-none whitespace-nowrap rounded-full bg-orange-500 px-2 py-0.5 text-[10px] font-bold text-white shadow">
@@ -714,6 +1236,7 @@ export default function SceneRenderer({
   activeFloor = 'all',
   celebrateKey = 0,
   lightingOverride = null,
+  graphicsSettings = null,
   className = '',
   style,
   onTableSelect,
@@ -721,6 +1244,11 @@ export default function SceneRenderer({
 }) {
   const [lost, setLost] = useState(false);
   const controlsRef = useRef(null);
+
+  const gfx = useMemo(
+    () => ({ ...DEFAULT_GRAPHICS_SETTINGS, ...(graphicsSettings || {}) }),
+    [graphicsSettings],
+  );
 
   // Unwrap stored slot docs ({ id, slot, scene: {…} }) cleanly.
   const scene =
@@ -734,13 +1262,13 @@ export default function SceneRenderer({
     LIGHTING_PRESETS[lightingKey] ||
     scene?.lighting_values ||
     LIGHTING_PRESETS.warm_evening;
+  const atmo = SCENE_ATMOSPHERE[lightingKey] || SCENE_ATMOSPHERE.warm_evening;
   const bg = lightingOverride ? preset.background : (scene?.background || preset.background);
   const groundColor = scene?.ground?.color || '#2a2e38';
   const catalog = scene?.catalog || {};
   const isEvening = preset.mode === 'evening';
   const accent = scene?.zones?.[0]?.color || '#fbbf24';
 
-  // Filter visibility for cutaway floor switcher (`all` | 0 | 1 | 2)
   const floorVisible = useCallback(
     (lvl = 0) => activeFloor === 'all' || activeFloor == null || lvl <= Number(activeFloor),
     [activeFloor],
@@ -758,6 +1286,7 @@ export default function SceneRenderer({
         depth: d,
         shape: scene?.ground?.shape || scene?.footprint || 'l_shape',
         color: groundColor,
+        pattern: scene?.ground?.pattern || 'wood',
       },
     ];
   }, [scene, groundColor]);
@@ -783,23 +1312,50 @@ export default function SceneRenderer({
     return Array.from(map.entries()).map(([propId, transforms]) => ({ propId, transforms }));
   }, [scene?.props, floorVisible]);
 
+  const infinityPools = useMemo(
+    () =>
+      (scene?.props || []).filter(
+        (p) => p.prop_id === 'infinity_pool_edge' && floorVisible(p.floor_level ?? 0),
+      ),
+    [scene?.props, floorVisible],
+  );
+
   const visibleTables = useMemo(
     () => (scene?.tables || []).filter((t) => floorVisible(t.floor_level ?? 0)),
     [scene?.tables, floorVisible],
   );
 
+  const tablesById = useMemo(() => {
+    const m = new Map();
+    (scene?.tables || []).forEach((t) => m.set(t.id, t));
+    return m;
+  }, [scene?.tables]);
+
   const chairTransforms = useMemo(() => {
     const out = [];
-    visibleTables.forEach((t) => out.push(...seatTransforms(t)));
+    visibleTables.forEach((t) => out.push(...seatPlacesForTable(t)));
     return out;
   }, [visibleTables]);
 
+  // Auto-orient seated guest figures toward their assigned table center.
   const guestFigures = useMemo(
     () =>
       (scene?.npcs || [])
         .filter((n) => ((n.station || '').startsWith('table:') || n.role === 'guest') && floorVisible(n.floor_level ?? 0))
-        .map((n) => ({ x: n.position?.x || 0, y: n.position?.y || 0, z: n.position?.z || 0, ry: n.rotation?.y || 0, s: 1 })),
-    [scene?.npcs, floorVisible],
+        .map((n) => {
+          const nx = n.position?.x || 0;
+          const nz = n.position?.z || 0;
+          let ry = n.rotation?.y || 0;
+          const station = String(n.station || '');
+          if (station.startsWith('table:')) {
+            const tbl = tablesById.get(station.slice(6));
+            if (tbl?.position) {
+              ry = Math.atan2((tbl.position.x || 0) - nx, (tbl.position.z || 0) - nz);
+            }
+          }
+          return { x: nx, y: n.position?.y || 0, z: nz, ry, s: 1 };
+        }),
+    [scene?.npcs, floorVisible, tablesById],
   );
 
   const npcs = useMemo(
@@ -807,10 +1363,17 @@ export default function SceneRenderer({
     [scene?.npcs, floorVisible],
   );
 
-  const visibleWalls = useMemo(
-    () => (scene?.walls || []).filter((w) => floorVisible(w.floor_level ?? 0)),
-    [scene?.walls, floorVisible],
-  );
+  // Filter legacy overhanging rectangular side walls on curved/hex slabs so they don't float in mid-air
+  const visibleWalls = useMemo(() => {
+    const fp = scene?.footprint || scene?.ground?.shape || 'l_shape';
+    return (scene?.walls || []).filter((w) => {
+      if (!floorVisible(w.floor_level ?? 0)) return false;
+      if ((fp === 'curved_atrium' || fp === 'hex_island') && /^l\d+_wall_(left|right)$/.test(w.id || '')) {
+        return false;
+      }
+      return true;
+    });
+  }, [scene?.walls, scene?.footprint, scene?.ground?.shape, floorVisible]);
 
   const visibleStairs = useMemo(
     () => (scene?.stairs || []).filter((s) => floorVisible(s.from_level ?? 0) && floorVisible(s.to_level ?? 1)),
@@ -824,7 +1387,19 @@ export default function SceneRenderer({
 
   const [worldW, worldD] = scene?.ground?.size || [20, 20];
 
+  const plazaMaps = useMemo(
+    () => (gfx.pbrTextures ? getPbrMaps('plaza', [18, 18]) : null),
+    [gfx.pbrTextures],
+  );
+  const walkwayMaps = useMemo(
+    () => (gfx.pbrTextures ? getPbrMaps('stone', [2, 3]) : null),
+    [gfx.pbrTextures],
+  );
+  const plazaNormalScale = useMemo(() => new Vector2(0.45, 0.45), []);
+
   const onCreated = useCallback(({ gl }) => {
+    gl.shadowMap.enabled = true;
+    gl.shadowMap.type = PCFSoftShadowMap;
     const canvas = gl.domElement;
     const handleLost = (e) => {
       e.preventDefault();
@@ -864,10 +1439,16 @@ export default function SceneRenderer({
         gl={{ antialias: true, powerPreference: 'high-performance' }}
       >
         <color attach="background" args={[bg]} />
-        <SkyDome topColor={preset.sky_top || '#0b1224'} bottomColor={preset.sky_bottom || '#25304d'} />
+        <SkyDome
+          topColor={preset.sky_top || '#0b1224'}
+          bottomColor={preset.sky_bottom || '#25304d'}
+          sunColor={preset.color || '#fbbf24'}
+          sunDirection={atmo.sunDirection}
+          evening={isEvening}
+        />
         {preset.fog && <fog attach="fog" args={[bg, preset.fog_near || 32, preset.fog_far || 92]} />}
 
-        {/* Lighting rig: crisp key + warm interior rim + sky fill */}
+        {/* Layered Architectural Lighting Rig */}
         <ambientLight intensity={preset.ambient ?? 0.55} />
         <hemisphereLight args={[preset.sky_top || '#cfe8ff', groundColor, (preset.ambient ?? 0.55) * 0.85]} />
         <directionalLight
@@ -875,9 +1456,10 @@ export default function SceneRenderer({
           intensity={preset.sun ?? 0.95}
           color={preset.color || '#fff4e0'}
           castShadow
-          shadow-bias={-0.0004}
-          shadow-mapSize-width={1024}
-          shadow-mapSize-height={1024}
+          shadow-bias={-0.0003}
+          shadow-normalBias={0.025}
+          shadow-mapSize-width={2048}
+          shadow-mapSize-height={2048}
           shadow-camera-near={1}
           shadow-camera-far={85}
           shadow-camera-left={-30}
@@ -885,28 +1467,45 @@ export default function SceneRenderer({
           shadow-camera-top={30}
           shadow-camera-bottom={-30}
         />
-        <pointLight position={[0, 3.8, worldD / 2 + 2.5]} intensity={isEvening ? 1.4 : 0.45} distance={18} color="#ffd27a" />
+        {/* Entry threshold warm welcome light */}
+        <pointLight
+          position={[scene.entry?.position?.x || 0, 3.6, (scene.entry?.position?.z || worldD / 2) + 2.2]}
+          intensity={isEvening ? 1.7 : 0.55}
+          distance={18}
+          decay={2}
+          color="#ffd27a"
+        />
+        {/* Reception warm task light */}
+        {scene.reception?.position && (
+          <pointLight
+            position={[scene.reception.position.x, 2.8, scene.reception.position.z]}
+            intensity={isEvening ? 1.45 : 0.45}
+            distance={12}
+            decay={2}
+            color="#ffe0a3"
+          />
+        )}
         {isEvening && (
           <>
-            <pointLight position={[-worldW / 3, 5, -worldD / 3]} intensity={1.1} distance={24} color={preset.color || '#fbbf24'} />
-            <pointLight position={[worldW / 3, 5, worldD / 4]} intensity={0.8} distance={22} color="#38bdf8" />
+            <pointLight position={[-worldW / 3, 4.8, -worldD / 3]} intensity={1.35} distance={24} decay={2} color={preset.color || '#fbbf24'} />
+            <pointLight position={[worldW / 3, 4.8, worldD / 4]} intensity={0.95} distance={22} decay={2} color="#38bdf8" />
           </>
         )}
 
         <Environment key={lightingKey} resolution={128} frames={1}>
-          <Lightformer intensity={isEvening ? 0.55 : 1.35} position={[0, 8, -10]} scale={[18, 8, 1]} color={isEvening ? '#cbd5e1' : '#ffffff'} />
-          <Lightformer intensity={isEvening ? 0.85 : 0.95} position={[-8, 5, 5]} scale={[10, 10, 1]} color={preset.color || '#fbbf24'} />
-          <Lightformer intensity={0.6} position={[8, 4, -5]} rotation-y={-Math.PI / 2} scale={[10, 10, 1]} color={preset.sky_top || '#7dd3fc'} />
-          <Lightformer intensity={0.35} position={[0, -5, 0]} rotation-x={Math.PI / 2} scale={[18, 18, 1]} color={groundColor} />
+          <Lightformer intensity={isEvening ? 0.65 : 1.45} position={[0, 8, -10]} scale={[18, 8, 1]} color={isEvening ? '#cbd5e1' : '#ffffff'} />
+          <Lightformer intensity={isEvening ? 1.05 : 1.0} position={[-8, 5, 5]} scale={[10, 10, 1]} color={preset.color || '#fbbf24'} />
+          <Lightformer intensity={0.7} position={[8, 4, -5]} rotation-y={-Math.PI / 2} scale={[10, 10, 1]} color={preset.sky_top || '#7dd3fc'} />
+          <Lightformer intensity={0.4} position={[0, -5, 0]} rotation-x={Math.PI / 2} scale={[18, 18, 1]} color={groundColor} />
         </Environment>
 
         {/* Distant Metro Skyline Silhouettes */}
         <MetroSkyline evening={isEvening} accent={accent} />
 
-        {/* Exterior Plaza / Street Approach Ground Plane */}
+        {/* Exterior Plaza / Street Approach Ground Plane with Ashlar Stone PBR */}
         <mesh
           rotation={[-Math.PI / 2, 0, 0]}
-          position={[0, -0.26, 2]}
+          position={[0, -0.282, 2]}
           receiveShadow
           onPointerDown={
             onGroundClick
@@ -919,69 +1518,77 @@ export default function SceneRenderer({
           }
         >
           <planeGeometry args={[92, 92]} />
-          <meshStandardMaterial color={isEvening ? '#171c26' : '#8d96a3'} roughness={0.82} metalness={0.08} />
+          <meshStandardMaterial
+            color={isEvening ? '#181e2a' : '#8d96a3'}
+            map={plazaMaps?.map || null}
+            normalMap={plazaMaps?.normalMap || null}
+            normalScale={plazaNormalScale}
+            roughnessMap={plazaMaps?.roughnessMap || null}
+            roughness={0.76}
+            metalness={0.1}
+          />
         </mesh>
 
         {/* Illuminated Entry Walkway from street plaza -> doorway */}
-        <group position={[0, -0.24, worldD / 2 + 3.2]}>
+        <group position={[0, -0.26, worldD / 2 + 3.2]}>
           <mesh receiveShadow>
             <boxGeometry args={[3.4, 0.04, 6.2]} />
-            <meshStandardMaterial color={isEvening ? '#232938' : '#d8d0c4'} roughness={0.45} metalness={0.1} />
+            <meshStandardMaterial
+              color={isEvening ? '#252b3b' : '#d8d0c4'}
+              map={walkwayMaps?.map || null}
+              normalMap={walkwayMaps?.normalMap || null}
+              roughness={0.42}
+              metalness={0.12}
+            />
           </mesh>
           <mesh position={[-1.65, 0.03, 0]}>
             <boxGeometry args={[0.07, 0.03, 6.1]} />
-            <meshBasicMaterial color="#ffd27a" />
+            <meshStandardMaterial color="#ffe196" emissive="#ffd27a" emissiveIntensity={1.8} toneMapped={false} />
           </mesh>
           <mesh position={[1.65, 0.03, 0]}>
             <boxGeometry args={[0.07, 0.03, 6.1]} />
-            <meshBasicMaterial color="#ffd27a" />
+            <meshStandardMaterial color="#ffe196" emissive="#ffd27a" emissiveIntensity={1.8} toneMapped={false} />
           </mesh>
         </group>
 
+        {/* Grounded Contact Shadows sitting right on the Ground floor surface */}
         <ContactShadows
-          position={[0, -0.22, 0]}
+          position={[0, 0.004, 0]}
           scale={Math.max(worldW, worldD) * 1.45}
           resolution={512}
-          blur={2.2}
-          far={6}
-          opacity={isEvening ? 0.5 : 0.32}
+          blur={2.1}
+          far={4.5}
+          opacity={isEvening ? 0.52 : 0.36}
           frames={1}
         />
 
-        {/* Multi-Floor Non-Square Slabs */}
+        {/* Multi-Floor Non-Square Slabs + Planar Ground Reflections */}
         {visibleFloors.map((f) => (
           <FloorSlab
             key={`floor_${f.level}`}
             floorInfo={f}
             accent={accent}
+            enablePbr={gfx.pbrTextures}
+            enableReflections={gfx.reflections}
+            reflectionStrength={atmo.reflectionStrength}
             onClick={onGroundClick}
           />
         ))}
 
+        {/* Reflecting Infinity Pool Planar Water Surfaces */}
+        {gfx.reflections &&
+          infinityPools.map((pool, idx) => (
+            <ReflectingPoolSurface
+              key={pool.id || `pool_${idx}`}
+              prop={pool}
+              reflectionStrength={atmo.reflectionStrength}
+            />
+          ))}
+
         {/* Architectural Walls, Glass Balustrades, Columns & Fascia Trim */}
-        {visibleWalls.map((w) => {
-          const isGlass = w.kind === 'glass' || w.kind === 'rail';
-          const isTrim = w.kind === 'trim';
-          return (
-            <mesh
-              key={w.id}
-              position={[w.position?.x || 0, (w.position?.y || 0) + (w.size?.[1] || 3) / 2, w.position?.z || 0]}
-              castShadow={!isGlass && !isTrim}
-              receiveShadow={!isTrim}
-            >
-              <boxGeometry args={[w.size?.[0] || 1, w.size?.[1] || 3, w.size?.[2] || 0.2]} />
-              <meshStandardMaterial
-                color={w.color || '#2a2320'}
-                roughness={isGlass ? 0.08 : isTrim ? 0.2 : 0.65}
-                metalness={isGlass ? 0.15 : w.kind === 'column' ? 0.75 : 0.15}
-                transparent={isGlass}
-                opacity={isGlass ? 0.26 : 1}
-                emissive={isTrim ? w.color || '#fbbf24' : '#000000'}
-                emissiveIntensity={isTrim ? 0.9 : 0}
-              />
-            </mesh>
-          );
-        })}
+        {visibleWalls.map((w) => (
+          <ArchitecturalElement key={w.id} wall={w} enablePbr={gfx.pbrTextures} />
+        ))}
 
         {/* Optional Zone Overlay */}
         {showZones &&
@@ -1002,6 +1609,7 @@ export default function SceneRenderer({
               recipe={recipe}
               position={[st.position?.x || 0, st.position?.y || 0, st.position?.z || 0]}
               rotation={[st.rotation?.x || 0, st.rotation?.y || 0, st.rotation?.z || 0]}
+              enablePbr={gfx.pbrTextures}
             />
           );
         })}
@@ -1013,7 +1621,26 @@ export default function SceneRenderer({
         {grouped.map(({ propId, transforms }) => {
           const recipe = catalog[propId];
           if (!recipe) return null;
-          return <InstancedPropGroup key={propId} recipe={recipe} transforms={transforms} />;
+          if (!gfx.instancing) {
+            return transforms.map((t, idx) => (
+              <PropMesh
+                key={`${propId}_${idx}`}
+                recipe={recipe}
+                position={[t.x, t.y, t.z]}
+                rotation={[0, t.ry, 0]}
+                scale={t.s}
+                enablePbr={gfx.pbrTextures}
+              />
+            ));
+          }
+          return (
+            <InstancedPropGroup
+              key={propId}
+              recipe={recipe}
+              transforms={transforms}
+              enablePbr={gfx.pbrTextures}
+            />
+          );
         })}
 
         {/* Sculpted Reception Desk fallback (for legacy saved scenes) */}
@@ -1022,28 +1649,51 @@ export default function SceneRenderer({
             recipe={catalog.luxury_reception_desk || FALLBACK_RECEPTION_RECIPE}
             position={[scene.reception.position.x, scene.reception.position.y || 0, scene.reception.position.z]}
             rotation={[0, scene.reception.rotation?.y || 0.32, 0]}
+            enablePbr={gfx.pbrTextures}
           />
         )}
 
         {/* Entry Threshold Glow Ring */}
         {scene.entry?.position && (
-          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[scene.entry.position.x, 0.02, scene.entry.position.z]}>
+          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[scene.entry.position.x, 0.01, scene.entry.position.z]}>
             <ringGeometry args={[0.55, 0.85, 32]} />
-            <meshBasicMaterial color="#22c55e" transparent opacity={0.65} />
+            <meshBasicMaterial color="#22c55e" transparent opacity={0.75} toneMapped={false} />
           </mesh>
         )}
 
         {/* Entrance Welcome Celebration Confetti */}
         <EntranceConfetti origin={scene.entry?.position} triggerKey={celebrateKey} />
 
-        {/* Chairs (single instanced draw call) */}
+        {/* Chairs (single instanced draw call, properly facing inward) */}
         {chairTransforms.length > 0 && (
-          <InstancedPropGroup recipe={CHAIR_RECIPE} transforms={chairTransforms} />
+          <InstancedPropGroup recipe={CHAIR_RECIPE} transforms={chairTransforms} enablePbr={gfx.pbrTextures} />
+        )}
+
+        {/* Procedural Instanced Tableware (plates, cutlery, glassware, glowing votives) */}
+        {gfx.instancing && visibleTables.length > 0 && (
+          <InstancedTableware
+            tables={visibleTables}
+            markerTableIds={markerTableIds}
+            evening={isEvening || lightingKey === 'golden_hour'}
+            enablePbr={gfx.pbrTextures}
+          />
+        )}
+
+        {/* Procedural Instanced Architectural & Plaza Details (bollards, downlights, curb stones) */}
+        {gfx.instancing && (
+          <InstancedEnvironmentDetails
+            worldW={worldW}
+            worldD={worldD}
+            visibleFloors={visibleFloors}
+            evening={isEvening}
+            accent={accent}
+            enablePbr={gfx.pbrTextures}
+          />
         )}
 
         {/* Seated Ambient Guests */}
         {guestFigures.length > 0 && catalog.npc_guest_seated && (
-          <InstancedPropGroup recipe={catalog.npc_guest_seated} transforms={guestFigures} />
+          <InstancedPropGroup recipe={catalog.npc_guest_seated} transforms={guestFigures} enablePbr={gfx.pbrTextures} />
         )}
 
         {/* Interactive Tables */}
@@ -1055,6 +1705,8 @@ export default function SceneRenderer({
             marker={markerTableIds.includes(t.id) ? (t.marker || 'candle') : null}
             highlight={highlightTableId === t.id}
             showLabel={showLabels}
+            evening={isEvening}
+            enablePbr={gfx.pbrTextures}
             onSelect={onTableSelect}
           />
         ))}
@@ -1070,12 +1722,29 @@ export default function SceneRenderer({
               npc={npc}
               animate={animateNpcs}
               showName={showNpcNames}
+              enablePbr={gfx.pbrTextures}
             />
           );
         })}
 
         {/* Interactive Guest Walkthrough Avatar */}
-        <GuestAvatar avatar={avatar} recipe={catalog.npc_waiter || catalog.npc_guest_seated} />
+        <GuestAvatar avatar={avatar} recipe={catalog.npc_waiter || catalog.npc_guest_seated} enablePbr={gfx.pbrTextures} />
+
+        {/* Volumetric Light Cones & God-Ray Shafts */}
+        {gfx.volumetrics && (
+          <VolumetricLights scene={scene} lightingKey={lightingKey} activeFloor={activeFloor} />
+        )}
+
+        {/* Instanced Atmospheric Motes / Club Sparkle / Rain Streaks */}
+        {gfx.particles && (
+          <AtmosphericParticles
+            mode={atmo.particleMode}
+            color={atmo.particleColor}
+            worldW={worldW}
+            worldD={worldD}
+            floorsCount={floorLevels.length}
+          />
+        )}
 
         <OrbitControls
           ref={controlsRef}
@@ -1090,6 +1759,15 @@ export default function SceneRenderer({
         />
         <AdaptiveDpr pixelated />
         <CameraRig view={viewPreset} controlsRef={controlsRef} follow={followCamera ? avatar : null} />
+
+        {/* HDR Emissive Bloom + Cinematic Color Grading + ACES OutputPass */}
+        {(gfx.bloom || gfx.colorGrading) && (
+          <PostEffects
+            lightingKey={lightingKey}
+            enableBloom={gfx.bloom}
+            enableColorGrading={gfx.colorGrading}
+          />
+        )}
       </Canvas>
     </div>
   );

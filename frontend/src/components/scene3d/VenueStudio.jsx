@@ -14,6 +14,7 @@ import {
   RotateCcw,
   Save,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Undo2,
@@ -31,7 +32,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { cn } from '../../lib/utils';
 
 import SceneRenderer from './SceneRenderer';
-import { LIGHTING_OPTIONS } from './sceneUtils';
+import { DEFAULT_GRAPHICS_SETTINGS, LIGHTING_OPTIONS } from './sceneUtils';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 const API = `${BACKEND_URL}/api`;
@@ -60,6 +61,9 @@ export default function VenueStudio({ restaurantId }) {
   const [scene, setScene] = useState(null);
   const [activeFloor, setActiveFloor] = useState('all');
   const [inspectAsGuest, setInspectAsGuest] = useState(false);
+  const [lightingOverride, setLightingOverride] = useState('');
+  const [graphicsSettings, setGraphicsSettings] = useState(DEFAULT_GRAPHICS_SETTINGS);
+  const [showGraphics, setShowGraphics] = useState(false);
   const [dirty, setDirty] = useState(false);
 
   // Undo / redo stacks for placed props
@@ -513,6 +517,8 @@ export default function VenueStudio({ restaurantId }) {
             {scene ? (
               <SceneRenderer
                 scene={scene}
+                lightingOverride={lightingOverride || null}
+                graphicsSettings={graphicsSettings}
                 showLabels={!inspectAsGuest}
                 showZones={false}
                 showNpcNames
@@ -561,8 +567,59 @@ export default function VenueStudio({ restaurantId }) {
             )}
 
             {scene && (
-              <div className="pointer-events-none absolute right-3 top-3 rounded-xl border border-white/15 bg-slate-950/75 px-2.5 py-1 text-[10px] text-amber-200 backdrop-blur">
-                {scene.footprint?.replace(/_/g, ' ')} · {scene.tables?.length || 0} tables · {scene.props?.length || 0} objects
+              <div className="pointer-events-auto absolute right-3 top-3 flex items-center gap-1.5">
+                <select
+                  value={lightingOverride || scene?.lighting || 'warm_evening'}
+                  onChange={(e) => setLightingOverride(e.target.value)}
+                  className="rounded-xl border border-white/15 bg-slate-950/80 px-2 py-1 text-[10px] text-slate-200 backdrop-blur focus:outline-none"
+                  title="Preview Lighting Mood"
+                >
+                  {LIGHTING_OPTIONS.map((o) => (
+                    <option key={o.id} value={o.id}>{o.label}</option>
+                  ))}
+                </select>
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setShowGraphics((v) => !v)}
+                    className={cn(
+                      'rounded-xl border border-white/15 bg-slate-950/80 p-1.5 backdrop-blur transition',
+                      showGraphics ? 'text-amber-300' : 'text-slate-200 hover:text-white',
+                    )}
+                    title="3D Realism Engine Controls"
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                  </button>
+                  {showGraphics && (
+                    <div className="absolute right-0 top-9 z-20 w-52 rounded-2xl border border-white/15 bg-slate-950/92 p-3 text-xs text-slate-200 shadow-2xl backdrop-blur-xl">
+                      <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-amber-300">
+                        Realism Engine
+                      </p>
+                      {[
+                        ['pbrTextures', 'PBR Textures'],
+                        ['instancing', 'Procedural Instancing'],
+                        ['reflections', 'Planar Reflections'],
+                        ['bloom', 'Emissive Bloom'],
+                        ['volumetrics', 'Volumetric Light'],
+                        ['colorGrading', 'Color Grading'],
+                        ['particles', 'Atmosphere Particles'],
+                      ].map(([key, label]) => (
+                        <label key={key} className="flex cursor-pointer items-center justify-between py-1">
+                          <span className="text-[11px]">{label}</span>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(graphicsSettings[key])}
+                            onChange={(e) => setGraphicsSettings((g) => ({ ...g, [key]: e.target.checked }))}
+                            className="accent-amber-500"
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <div className="pointer-events-none rounded-xl border border-white/15 bg-slate-950/75 px-2.5 py-1 text-[10px] text-amber-200 backdrop-blur">
+                  {scene.footprint?.replace(/_/g, ' ')} · {scene.tables?.length || 0} tables · {scene.props?.length || 0} objects
+                </div>
               </div>
             )}
 

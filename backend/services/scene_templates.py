@@ -701,7 +701,7 @@ def build_scene(template_id: str, params: Optional[Dict[str, Any]] = None, *, na
                         "y": table["position"]["y"],
                         "z": round(table["position"]["z"] + math.sin(ang) * 0.72, 2),
                     },
-                    "rotation": {"x": 0, "y": round(-ang + math.pi / 2, 4), "z": 0},
+                    "rotation": {"x": 0, "y": round(-ang - math.pi / 2, 4), "z": 0},
                     "animation": rng.choice(["chatting", "drinking", "dining"]),
                 }
             )
@@ -767,10 +767,158 @@ def _build_walls(
         y = info["y"]
         w = info["width"]
         d = info["depth"]
+        fp = info.get("shape", "l_shape")
         wh = FLOOR_HEIGHT - 0.25 if not info.get("has_rooftop") else 1.1
         kind_side = "glass" if (lvl >= 1 and not info.get("has_rooftop")) else ("rail" if info.get("has_rooftop") else "wall")
 
-        if info.get("has_rooftop"):
+        if fp == "curved_atrium":
+            # Segmented elliptical curtain wall / balustrade following the curved slab
+            segs = 12
+            rx = w * 0.51
+            rz = d * 0.51
+            for s in range(segs):
+                a0 = (s / segs) * math.pi * 2
+                a1 = ((s + 1) / segs) * math.pi * 2
+                am = (a0 + a1) / 2
+                x0, z0 = rx * math.cos(a0), rz * math.sin(a0)
+                x1, z1 = rx * math.cos(a1), rz * math.sin(a1)
+                mx, mz = (x0 + x1) / 2, (z0 + z1) / 2
+                # Keep front entry doorway gap clear on ground floor
+                if lvl == 0 and mz > rz * 0.72 and abs(mx) < 1.8:
+                    continue
+                seg_len = round(math.hypot(x1 - x0, z1 - z0), 3)
+                ry = round(-math.atan2(z1 - z0, x1 - x0), 4)
+                is_back = mz < -rz * 0.35 and lvl == 0 and not info.get("has_rooftop")
+                walls.append(
+                    {
+                        "id": f"l{lvl}_curve_{s}",
+                        "floor_level": lvl,
+                        "kind": "wall" if is_back else "glass",
+                        "position": {"x": round(mx, 2), "y": y, "z": round(mz, 2)},
+                        "rotation": {"x": 0.0, "y": ry, "z": 0.0},
+                        "size": [seg_len, wh, 0.12 if is_back else 0.08],
+                        "color": color if is_back else "#bcd7e6",
+                        "pattern": pattern if is_back else "glass",
+                    }
+                )
+        elif fp == "hex_island":
+            # Octagonal chamfered perimeter matching buildSlabShape('hex_island')
+            hw, hd = w / 2, d / 2
+            c = min(hw, hd) * 0.42
+            verts = [
+                (-hw + c, -hd),
+                (hw - c, -hd),
+                (hw, -hd + c),
+                (hw, hd - c),
+                (hw - c, hd),
+                (-hw + c, hd),
+                (-hw, hd - c),
+                (-hw, -hd + c),
+            ]
+            for s in range(len(verts)):
+                x0, z0 = verts[s]
+                x1, z1 = verts[(s + 1) % len(verts)]
+                mx, mz = (x0 + x1) / 2, (z0 + z1) / 2
+                seg_len = round(math.hypot(x1 - x0, z1 - z0), 3)
+                ry = round(-math.atan2(z1 - z0, x1 - x0), 4)
+                if lvl == 0 and abs(mx) < 1.5 and mz > hd * 0.85:
+                    # Split front glass edge to leave open doorway at x=0
+                    panel_w = max(0.8, (seg_len - 3.0) / 2)
+                    for sign in (-1, 1):
+                        walls.append(
+                            {
+                                "id": f"l0_hex_front_{sign}",
+                                "floor_level": 0,
+                                "kind": "glass",
+                                "position": {"x": round(sign * (1.5 + panel_w / 2), 2), "y": y, "z": round(mz, 2)},
+                                "rotation": {"x": 0.0, "y": 0.0, "z": 0.0},
+                                "size": [round(panel_w, 2), wh, 0.08],
+                                "color": "#bcd7e6",
+                                "pattern": "glass",
+                            }
+                        )
+                    continue
+                is_back = s == 0 and lvl == 0 and not info.get("has_rooftop")
+                walls.append(
+                    {
+                        "id": f"l{lvl}_hex_{s}",
+                        "floor_level": lvl,
+                        "kind": "wall" if is_back else "glass",
+                        "position": {"x": round(mx, 2), "y": y, "z": round(mz, 2)},
+                        "rotation": {"x": 0.0, "y": ry, "z": 0.0},
+                        "size": [seg_len, wh, 0.18 if is_back else 0.08],
+                        "color": color if is_back else "#bcd7e6",
+                        "pattern": pattern if is_back else "glass",
+                    }
+                )
+        elif fp == "l_shape":
+            # World-space L-shape contour matching buildSlabShape('l_shape'):
+            # back-right notch is x in [nx, hw], z in [-hd, nz] where nz = +0.18*hd
+            hw, hd = w / 2, d / 2
+            nx = hw * 0.22
+            nz = hd * 0.18
+            back_w = nx - (-hw)
+            back_cx = (-hw + nx) / 2
+            if info.get("has_rooftop"):
+                walls += [
+                    {"id": f"l{lvl}_rail_back", "floor_level": lvl, "kind": "glass", "position": {"x": round(back_cx, 2), "y": y, "z": -hd}, "size": [round(back_w, 2), 1.1, 0.08], "color": "#bcd7e6", "pattern": "glass"},
+                    {"id": f"l{lvl}_rail_left", "floor_level": lvl, "kind": "glass", "position": {"x": -hw, "y": y, "z": 0.0}, "size": [0.08, 1.1, d], "color": "#bcd7e6", "pattern": "glass"},
+                    {"id": f"l{lvl}_rail_right_f", "floor_level": lvl, "kind": "glass", "position": {"x": hw, "y": y, "z": round((nz + hd) / 2, 2)}, "size": [0.08, 1.1, round(hd - nz, 2)], "color": "#bcd7e6", "pattern": "glass"},
+                    {"id": f"l{lvl}_rail_notch_h", "floor_level": lvl, "kind": "glass", "position": {"x": round((nx + hw) / 2, 2), "y": y, "z": round(nz, 2)}, "size": [round(hw - nx, 2), 1.1, 0.08], "color": "#bcd7e6", "pattern": "glass"},
+                    {"id": f"l{lvl}_rail_notch_v", "floor_level": lvl, "kind": "glass", "position": {"x": round(nx, 2), "y": y, "z": round((-hd + nz) / 2, 2)}, "size": [0.08, 1.1, round(nz - (-hd), 2)], "color": "#bcd7e6", "pattern": "glass"},
+                    {"id": f"l{lvl}_rail_front", "floor_level": lvl, "kind": "glass", "position": {"x": 0.0, "y": y, "z": hd}, "size": [w, 1.1, 0.08], "color": "#bcd7e6", "pattern": "glass"},
+                ]
+            else:
+                walls += [
+                    {"id": f"l{lvl}_wall_back", "floor_level": lvl, "kind": "wall", "position": {"x": round(back_cx, 2), "y": y, "z": -hd - 0.1}, "size": [round(back_w, 2), wh, 0.22], "color": color, "pattern": pattern},
+                    {"id": f"l{lvl}_wall_left", "floor_level": lvl, "kind": kind_side, "position": {"x": -hw - 0.1, "y": y, "z": 0.0}, "size": [0.16, wh, d], "color": "#bcd7e6" if kind_side == "glass" else color, "pattern": pattern},
+                    {"id": f"l{lvl}_wall_right_f", "floor_level": lvl, "kind": "glass", "position": {"x": hw + 0.08, "y": y, "z": round((nz + hd) / 2, 2)}, "size": [0.1, wh, round(hd - nz, 2)], "color": "#bcd7e6", "pattern": "glass"},
+                    {"id": f"l{lvl}_wall_notch_h", "floor_level": lvl, "kind": "glass", "position": {"x": round((nx + hw) / 2, 2), "y": y, "z": round(nz, 2)}, "size": [round(hw - nx, 2), wh, 0.1], "color": "#bcd7e6", "pattern": "glass"},
+                    {"id": f"l{lvl}_wall_notch_v", "floor_level": lvl, "kind": "glass", "position": {"x": round(nx, 2), "y": y, "z": round((-hd + nz) / 2, 2)}, "size": [0.1, wh, round(nz - (-hd), 2)], "color": "#bcd7e6", "pattern": "glass"},
+                ]
+                if lvl == 0:
+                    walls += [
+                        {"id": "l0_front_l", "floor_level": 0, "kind": "glass", "position": {"x": -w / 4 - 0.85, "y": 0.0, "z": hd + 0.08}, "size": [max(1.2, w / 2 - 1.7), wh, 0.1], "color": "#bcd7e6", "pattern": "glass"},
+                        {"id": "l0_front_r", "floor_level": 0, "kind": "glass", "position": {"x": w / 4 + 0.85, "y": 0.0, "z": hd + 0.08}, "size": [max(1.2, w / 2 - 1.7), wh, 0.1], "color": "#bcd7e6", "pattern": "glass"},
+                    ]
+                else:
+                    walls.append(
+                        {"id": f"l{lvl}_front_rail", "floor_level": lvl, "kind": "glass", "position": {"x": 0.0, "y": y, "z": hd}, "size": [w, 1.1, 0.08], "color": "#bcd7e6", "pattern": "glass"}
+                    )
+        elif fp == "u_shape_courtyard":
+            # World-space U-shape courtyard: open notch at back-center x in [-nw, nw], z in [-hd, nz]
+            hw, hd = w / 2, d / 2
+            nw = hw * 0.36
+            nz = -hd * 0.12
+            wing_w = hw - nw
+            if info.get("has_rooftop"):
+                walls += [
+                    {"id": f"l{lvl}_rail_back_l", "floor_level": lvl, "kind": "glass", "position": {"x": round((-hw - nw) / 2, 2), "y": y, "z": -hd}, "size": [round(wing_w, 2), 1.1, 0.08], "color": "#bcd7e6", "pattern": "glass"},
+                    {"id": f"l{lvl}_rail_back_r", "floor_level": lvl, "kind": "glass", "position": {"x": round((hw + nw) / 2, 2), "y": y, "z": -hd}, "size": [round(wing_w, 2), 1.1, 0.08], "color": "#bcd7e6", "pattern": "glass"},
+                    {"id": f"l{lvl}_rail_left", "floor_level": lvl, "kind": "glass", "position": {"x": -hw, "y": y, "z": 0.0}, "size": [0.08, 1.1, d], "color": "#bcd7e6", "pattern": "glass"},
+                    {"id": f"l{lvl}_rail_right", "floor_level": lvl, "kind": "glass", "position": {"x": hw, "y": y, "z": 0.0}, "size": [0.08, 1.1, d], "color": "#bcd7e6", "pattern": "glass"},
+                    {"id": f"l{lvl}_rail_front", "floor_level": lvl, "kind": "glass", "position": {"x": 0.0, "y": y, "z": hd}, "size": [w, 1.1, 0.08], "color": "#bcd7e6", "pattern": "glass"},
+                ]
+            else:
+                walls += [
+                    {"id": f"l{lvl}_wall_back_l", "floor_level": lvl, "kind": "wall", "position": {"x": round((-hw - nw) / 2, 2), "y": y, "z": -hd - 0.1}, "size": [round(wing_w, 2), wh, 0.22], "color": color, "pattern": pattern},
+                    {"id": f"l{lvl}_wall_back_r", "floor_level": lvl, "kind": "wall", "position": {"x": round((hw + nw) / 2, 2), "y": y, "z": -hd - 0.1}, "size": [round(wing_w, 2), wh, 0.22], "color": color, "pattern": pattern},
+                    {"id": f"l{lvl}_wall_court_h", "floor_level": lvl, "kind": "glass", "position": {"x": 0.0, "y": y, "z": round(nz, 2)}, "size": [round(nw * 2, 2), wh, 0.09], "color": "#bcd7e6", "pattern": "glass"},
+                    {"id": f"l{lvl}_wall_court_l", "floor_level": lvl, "kind": "glass", "position": {"x": round(-nw, 2), "y": y, "z": round((-hd + nz) / 2, 2)}, "size": [0.09, wh, round(nz - (-hd), 2)], "color": "#bcd7e6", "pattern": "glass"},
+                    {"id": f"l{lvl}_wall_court_r", "floor_level": lvl, "kind": "glass", "position": {"x": round(nw, 2), "y": y, "z": round((-hd + nz) / 2, 2)}, "size": [0.09, wh, round(nz - (-hd), 2)], "color": "#bcd7e6", "pattern": "glass"},
+                    {"id": f"l{lvl}_wall_left", "floor_level": lvl, "kind": kind_side, "position": {"x": -hw - 0.1, "y": y, "z": 0.0}, "size": [0.16, wh, d], "color": "#bcd7e6" if kind_side == "glass" else color, "pattern": pattern},
+                    {"id": f"l{lvl}_wall_right", "floor_level": lvl, "kind": kind_side, "position": {"x": hw + 0.1, "y": y, "z": 0.0}, "size": [0.16, wh, d], "color": "#bcd7e6" if kind_side == "glass" else color, "pattern": pattern},
+                ]
+                if lvl == 0:
+                    walls += [
+                        {"id": "l0_front_l", "floor_level": 0, "kind": "glass", "position": {"x": -w / 4 - 0.85, "y": 0.0, "z": hd + 0.08}, "size": [max(1.2, w / 2 - 1.7), wh, 0.1], "color": "#bcd7e6", "pattern": "glass"},
+                        {"id": "l0_front_r", "floor_level": 0, "kind": "glass", "position": {"x": w / 4 + 0.85, "y": 0.0, "z": hd + 0.08}, "size": [max(1.2, w / 2 - 1.7), wh, 0.1], "color": "#bcd7e6", "pattern": "glass"},
+                    ]
+                else:
+                    walls.append(
+                        {"id": f"l{lvl}_front_rail", "floor_level": lvl, "kind": "glass", "position": {"x": 0.0, "y": y, "z": hd}, "size": [w, 1.1, 0.08], "color": "#bcd7e6", "pattern": "glass"}
+                    )
+        elif info.get("has_rooftop"):
             # Open-air rooftop glass balustrades on all 4 edges
             walls += [
                 {"id": f"l{lvl}_rail_back", "floor_level": lvl, "kind": "glass", "position": {"x": 0.0, "y": y, "z": -d / 2}, "size": [w, 1.1, 0.08], "color": "#bcd7e6", "pattern": "glass"},
@@ -795,15 +943,35 @@ def _build_walls(
                     {"id": f"l{lvl}_front_rail", "floor_level": lvl, "kind": "glass", "position": {"x": 0.0, "y": y, "z": d / 2}, "size": [w, 1.1, 0.08], "color": "#bcd7e6", "pattern": "glass"}
                 )
 
-        # Architectural structural columns supporting upper levels
+        # Architectural structural columns supporting upper levels (aligned to slab shape)
         if lvl > 0:
-            for cx, cz in [(-w / 2 + 0.4, -d / 2 + 0.4), (w / 2 - 0.4, -d / 2 + 0.4), (-w / 2 + 0.4, d / 2 - 0.4), (w / 2 - 0.4, d / 2 - 0.4)]:
+            col_pts = [(-w / 2 + 0.4, -d / 2 + 0.4), (-w / 2 + 0.4, d / 2 - 0.4), (w / 2 - 0.4, d / 2 - 0.4)]
+            if fp == "curved_atrium":
+                col_pts = [
+                    (-w * 0.34, -d * 0.34),
+                    (w * 0.34, -d * 0.34),
+                    (-w * 0.34, d * 0.34),
+                    (w * 0.34, d * 0.34),
+                ]
+            elif fp == "hex_island":
+                col_pts = [
+                    (-w * 0.3, -d * 0.4),
+                    (w * 0.3, -d * 0.4),
+                    (-w * 0.3, d * 0.4),
+                    (w * 0.3, d * 0.4),
+                ]
+            elif fp == "l_shape":
+                col_pts.append((w * 0.11 - 0.4, -d / 2 + 0.4))
+            else:
+                col_pts.append((w / 2 - 0.4, -d / 2 + 0.4))
+            for cx, cz in col_pts:
                 walls.append(
                     {"id": f"l{lvl}_col_{cx:.0f}_{cz:.0f}", "floor_level": lvl, "kind": "column", "position": {"x": cx, "y": y - FLOOR_HEIGHT, "z": cz}, "size": [0.34, FLOOR_HEIGHT, 0.34], "color": "#20242b", "pattern": "metal"}
                 )
             # Subtle glowing brass/LED fascia trim around upper floor slab
+            fascia_w = w * 0.58 if fp in ("curved_atrium", "hex_island") else w
             walls.append(
-                {"id": f"l{lvl}_fascia_front", "floor_level": lvl, "kind": "trim", "position": {"x": 0.0, "y": y - 0.06, "z": d / 2 + 0.04}, "size": [w, 0.1, 0.08], "color": accent, "pattern": "emissive"}
+                {"id": f"l{lvl}_fascia_front", "floor_level": lvl, "kind": "trim", "position": {"x": 0.0, "y": y - 0.06, "z": d / 2 + 0.04}, "size": [round(fascia_w, 2), 0.1, 0.08], "color": accent, "pattern": "emissive"}
             )
     return walls
 
