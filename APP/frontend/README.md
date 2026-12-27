@@ -69,11 +69,11 @@ The following features need to be implemented:
 
 ```bash
 # Navigate to the backend directory
-cd /Users/divyanshgupta/Desktop/AR_Menu/APP/backend
+cd "C:\Users\Divyansh Gupta\OneDrive\Desktop\AR_Menu\FoodAR\APP\backend"
 
 # Create and activate a virtual environment
-python3 -m venv venv
-source venv/bin/activate
+python3 -m venv venv           #  or   py -m venv venv
+source venv/bin/activate       #  or   .\venv\Scripts\activate
 
 # Install dependencies
 pip install -r requirements.txt
@@ -87,7 +87,7 @@ uvicorn server:app --reload --host 0.0.0.0 --port 8000
 
 ```bash
 # Navigate to the frontend directory
-cd /Users/divyanshgupta/Desktop/AR_Menu/APP/frontend
+cd "C:\Users\Divyansh Gupta\OneDrive\Desktop\AR_Menu\FoodAR\APP\frontend"
 
 # Install dependencies (if not already installed)
 npm install

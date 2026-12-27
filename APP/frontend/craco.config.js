@@ -40,6 +40,15 @@ module.exports = {
         };
       }
       
+      // Ignore the harmless "Failed to parse source map" warning emitted by
+      // source-map-loader for @mediapipe/tasks-vision (its .map file is not shipped).
+      webpackConfig.ignoreWarnings = [
+        ...(webpackConfig.ignoreWarnings || []),
+        (warning) =>
+          typeof warning?.message === 'string' &&
+          warning.message.includes('Failed to parse source map'),
+      ];
+
       return webpackConfig;
     },
   },
